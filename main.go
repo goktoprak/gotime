@@ -3,9 +3,10 @@
 // lives in one SQLite file.
 //
 // Everything is server-rendered HTML. The only client-side code is htmx,
-// served from this binary, and a short script in show.html. htmx is used for
-// exactly one thing: ticking episodes off without reloading the page. The
-// script tells the user when that fails.
+// served from this binary, and two short scripts. htmx is used for exactly
+// one thing: ticking episodes off without reloading the page. The script in
+// show.html tells the user when that fails, and the one in layout.html marks
+// a submitted form as busy.
 package main
 
 import (

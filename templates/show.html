@@ -9,7 +9,7 @@
     backdropURL
     .BackdropPath
     }}
-    style="background-image:linear-gradient(90deg, rgba(26,29,36,1) 30%, rgba(26,29,36,0.6)), url('{{ . }}'); background-size:cover; background-position:center;"
+    style="--backdrop:url('{{ . }}')"
     {{
     end
     }}
@@ -79,7 +79,7 @@
             hx-swap="none"
             hx-confirm="Mark every aired episode of this season watched?"
         >
-            <button class="btn mark-season-btn" type="submit">
+            <button class="btn btn-quiet" type="submit">
                 Mark season watched
             </button>
         </form>

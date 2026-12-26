@@ -1,26 +1,32 @@
 :root {
+    /* Native controls - checkboxes, scrollbars, number fields - follow suit */
+    color-scheme: dark;
+    accent-color: var(--accent);
+
     /* Surfaces */
     --bg: #0f1115;
     --bg-card: #1a1d24;
     --bg-card-hover: #22262f;
     --bg-input: #12141a;
     --border: #2a2e38;
+    --border-hover: #434958;
 
     /* Text */
     --text: #e8e9ec;
+    --text-soft: #c3c6cd;
     --text-dim: #9a9ea8;
-    --text-on-accent: #fff;
+    --text-on-accent: #0f1115;
 
     /* Accent */
     --accent: #6c8cff;
-    --accent-hover: #5a7aef;
+    --accent-hover: #86a0ff;
     --accent-dim: #3d4a80;
     --accent-light: #b6c4ff;
 
     /* Status */
     --green: #4caf7d;
     --amber: #d9a441;
-    --red: #e0645a;
+    --red: #e8746a;
 
     /* Radii */
     --radius: 10px;
@@ -39,8 +45,19 @@ body {
     margin: 0;
     font-family:
         -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.4;
     background: var(--bg);
     color: var(--text);
+}
+
+h2 {
+    line-height: 1.2;
+    text-wrap: balance;
+}
+
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
 }
 
 /* ---------- Surfaces ---------- */
@@ -60,7 +77,8 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 16px 28px;
+    /* The sides keep the bar's contents in line with main's column. */
+    padding: 16px max(28px, calc((100% - 1100px) / 2 + 28px));
     border-bottom: 1px solid var(--border);
     position: sticky;
     top: 0;
@@ -111,23 +129,26 @@ body {
     display: flex;
     align-items: center;
     gap: 7px;
-    border: none;
-    background: transparent;
     color: var(--text-dim);
     font-size: 13px;
     padding: 7px 13px;
     border-radius: var(--radius-sm);
-    cursor: pointer;
+    text-decoration: none;
     white-space: nowrap;
+    transition:
+        color var(--transition),
+        background var(--transition);
 }
 
-.tab-btn:hover {
+.tab-btn:not(.active):hover {
     color: var(--text);
+    background: var(--bg-card-hover);
 }
 
 .tab-btn.active {
     background: var(--accent);
     color: var(--text-on-accent);
+    font-weight: 600;
 }
 
 .tab-btn .count {
@@ -135,6 +156,7 @@ body {
     background: color-mix(in srgb, var(--text-on-accent) 15%, transparent);
     border-radius: var(--radius-pill);
     padding: 1px 7px;
+    font-variant-numeric: tabular-nums;
 }
 
 .tab-btn:not(.active) .count {
@@ -142,7 +164,6 @@ body {
 }
 
 /* ---------- Buttons ---------- */
-.topbar a.btn,
 .btn {
     display: inline-flex;
     align-items: center;
@@ -159,36 +180,52 @@ body {
     box-sizing: border-box;
     white-space: nowrap;
     cursor: pointer;
-    transition: background var(--transition);
+    transition:
+        color var(--transition),
+        background var(--transition),
+        border-color var(--transition);
 }
 
-.topbar a.btn:hover,
-.btn:not(:disabled):hover {
+.btn:hover {
     background: var(--bg-card-hover);
 }
 
-.btn:disabled {
-    opacity: 0.55;
-    cursor: default;
+.btn:active {
+    transform: translateY(1px);
 }
 
 .btn-primary {
     background: var(--accent);
     border-color: var(--accent);
     color: var(--text-on-accent);
+    font-weight: 600;
 }
 
 .btn-primary:hover {
     background: var(--accent-hover);
+    border-color: var(--accent-hover);
 }
 
 .btn-danger {
-    border-color: var(--red);
+    border-color: color-mix(in srgb, var(--red) 45%, transparent);
     color: var(--red);
 }
 
 .btn-danger:hover {
-    background: color-mix(in srgb, var(--red) 10%, transparent);
+    background: color-mix(in srgb, var(--red) 12%, var(--bg-card));
+    border-color: var(--red);
+}
+
+/* For an action repeated down the page, which should not outshout the names
+   it sits beside. */
+.btn-quiet {
+    background: transparent;
+    color: var(--text-dim);
+    font-size: 13px;
+}
+
+.btn-quiet:hover {
+    color: var(--text);
 }
 
 /* ---------- Layout ---------- */
@@ -214,12 +251,14 @@ main {
     color: var(--text);
     transition:
         transform var(--transition),
-        background var(--transition);
+        background var(--transition),
+        border-color var(--transition);
 }
 
 .show-card:hover {
     transform: translateY(-3px);
     background: var(--bg-card-hover);
+    border-color: var(--border-hover);
 }
 
 .show-card .poster,
@@ -251,10 +290,12 @@ main {
 .show-card .info .title {
     font-size: 14px;
     font-weight: 600;
+    line-height: 1.3;
     margin-bottom: 4px;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .show-card .info .sub {
@@ -265,18 +306,27 @@ main {
 .empty-state {
     color: var(--text-dim);
     font-size: 14px;
-    padding: 20px 0;
+    padding: 48px 20px;
+    text-align: center;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
 }
 
 /* ---------- Forms ---------- */
 .form-page {
     max-width: 480px;
-    margin: 60px auto;
+    margin: 36px auto;
     padding: 28px;
 }
 
 .form-page h2 {
     margin-top: 0;
+}
+
+.form-page .hint {
+    color: var(--text-dim);
+    font-size: 13px;
+    line-height: 1.5;
 }
 
 .form-page label {
@@ -293,34 +343,46 @@ main {
     border: 1px solid var(--border);
     background: var(--bg-input);
     color: var(--text);
+    font-family: inherit;
     font-size: 14px;
+}
+
+.form-page input:disabled {
+    color: var(--text-dim);
+}
+
+.form-page input::placeholder {
+    color: var(--text-dim);
 }
 
 .form-page .actions {
     margin-top: 22px;
-    display: flex;
-    gap: 10px;
 }
 
-.form-page .msg {
-    margin-top: 14px;
-    font-size: 13px;
-}
-
-.form-page .msg.error {
-    color: var(--red);
-}
-
-.form-page .msg.success {
-    color: var(--green);
+.form-page .actions.divided {
+    padding-top: 22px;
+    border-top: 1px solid var(--border);
 }
 
 /* ---------- Show detail ---------- */
 .show-header {
     display: flex;
+    align-items: flex-start;
     gap: 24px;
     margin-bottom: 30px;
     padding: 22px;
+    /* --backdrop is set by the template, for a show that has one. The card
+       colour over it is what keeps the text readable on a bright image. */
+    background-image:
+        linear-gradient(
+            90deg,
+            var(--bg-card) 30%,
+            color-mix(in srgb, var(--bg-card) 86%, transparent) 70%,
+            color-mix(in srgb, var(--bg-card) 50%, transparent)
+        ),
+        var(--backdrop, none);
+    background-size: cover;
+    background-position: center;
 }
 
 .show-header .poster {
@@ -338,16 +400,11 @@ main {
 }
 
 .show-header .overview {
-    color: var(--text-dim);
+    color: var(--text-soft);
     font-size: 14px;
-    line-height: 1.5;
-    margin-bottom: 14px;
-}
-
-.show-header .actions {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
+    line-height: 1.55;
+    max-width: 68ch;
+    margin-bottom: 18px;
 }
 
 /* ---------- Status badges ---------- */
@@ -389,9 +446,35 @@ main {
 
 .season-header {
     display: block;
-    padding: 14px 200px 14px 18px;
+    position: relative;
+    padding: 12px 200px 12px 42px;
     cursor: pointer;
     list-style: none;
+    transition: background var(--transition);
+}
+
+/* The chevron: a square's corner, turned to point down once open. */
+.season-header::before {
+    content: "";
+    position: absolute;
+    top: 26px;
+    left: 18px;
+    width: 8px;
+    height: 8px;
+    border: solid var(--text-dim);
+    border-width: 0 2px 2px 0;
+    transform: rotate(-45deg);
+    transition: transform var(--transition);
+}
+
+details[open] > .season-header::before {
+    transform: translateY(-2px) rotate(45deg);
+}
+
+/* Inside, because .season clips what sticks out. */
+.season-header:focus-visible {
+    outline-offset: -3px;
+    border-radius: var(--radius);
 }
 
 .season-header::-webkit-details-marker {
@@ -408,8 +491,49 @@ main {
 }
 
 .season-header .progress {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
     color: var(--text-dim);
+}
+
+.season-header .progress.done {
+    color: var(--green);
+}
+
+/* Each engine names the filled part differently, and a rule listing a name
+   it does not know is dropped whole. */
+.progress progress {
+    appearance: none;
+    width: 120px;
+    height: 4px;
+    border: none;
+    border-radius: var(--radius-pill);
+    overflow: hidden;
+    background: var(--border);
+}
+
+.progress progress::-webkit-progress-bar {
+    background: var(--border);
+}
+
+.progress progress::-webkit-progress-value {
+    background: var(--accent);
+}
+
+.progress progress::-moz-progress-bar {
+    background: var(--accent);
+}
+
+.progress.done progress::-webkit-progress-value {
+    background: var(--green);
+}
+
+.progress.done progress::-moz-progress-bar {
+    background: var(--green);
 }
 
 .season-actions {
@@ -428,7 +552,12 @@ main {
     gap: 12px;
     padding: 10px 18px;
     border-bottom: 1px solid var(--border);
-    font-size: 13px;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.episode-row:hover {
+    background: var(--bg-card-hover);
 }
 
 .episode-row:last-child {
@@ -437,40 +566,42 @@ main {
 
 .episode-row .ep-num {
     width: 34px;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
     color: var(--text-dim);
 }
 
 .episode-row .ep-name {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* What is left to watch stands out from what is done. */
+.episode-row:has(:checked) .ep-name {
+    color: var(--text-dim);
 }
 
 .episode-row .ep-date {
     color: var(--text-dim);
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 
 .episode-row input[type="checkbox"] {
-    width: 17px;
-    height: 17px;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    flex-shrink: 0;
     cursor: pointer;
 }
 
-/* ---------- Misc ---------- */
-.loading {
-    color: var(--text-dim);
-    padding: 30px;
-    text-align: center;
-}
-
-/* ---------- Added by the Go port ---------- */
-/* Everything above this line is the original stylesheet, minus the two
- * rules that opened and closed a season by toggling a class: seasons are
- * <details> elements now, so the browser does that itself. */
-
-/* The category tabs are links, not buttons - the dashboard filters
- * server-side through ?tab=, so each tab is a real, shareable URL. */
-a.tab-btn {
-    text-decoration: none;
+/* ---------- Actions, messages and loading ---------- */
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
 }
 
 /* Each action is its own form so it works without JavaScript. `contents`
@@ -484,8 +615,17 @@ a.tab-btn {
  * make. It is always rendered - empty when there is nothing to say - so
  * that htmx has an element to swap a message into. */
 .msg {
-    margin-top: 14px;
+    margin-top: 18px;
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-card-hover);
     font-size: 13px;
+}
+
+/* On the dashboard it comes before the grid rather than after a form. */
+main > .msg {
+    margin: 0 0 18px;
 }
 
 .msg:empty {
@@ -494,21 +634,164 @@ a.tab-btn {
 
 .msg.error {
     color: var(--red);
+    background: color-mix(in srgb, var(--red) 10%, var(--bg-card));
+    border-color: color-mix(in srgb, var(--red) 35%, transparent);
 }
 
 .msg.success {
     color: var(--green);
+    background: color-mix(in srgb, var(--green) 10%, var(--bg-card));
+    border-color: color-mix(in srgb, var(--green) 35%, transparent);
 }
 
-/* Sized for the "Refresh All Shows" label so the button doesn't shift while
- * the request is in flight. */
-.btn.refresh-all {
-    min-width: 150px;
-}
-
-/* While htmx has a request in flight, the control that fired it dims. This
- * is the whole of the loading feedback: requests are local and fast. */
+/* The control behind a request in flight dims: htmx marks its own, and a
+ * script in the layout marks a plain form that is on its way. */
 .htmx-request,
 .htmx-request .btn {
     opacity: 0.6;
+}
+
+form[aria-busy] .btn {
+    cursor: progress;
+    animation: busy 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes busy {
+    from {
+        opacity: 0.8;
+    }
+    to {
+        opacity: 0.4;
+    }
+}
+
+/* ---------- Narrow windows ---------- */
+/* The tabs drop below the title and the nav, on a row of their own. */
+@media (max-width: 860px) {
+    .topbar {
+        gap: 12px;
+    }
+
+    .topbar .left {
+        display: contents;
+    }
+
+    .tabs {
+        order: 1;
+        width: 100%;
+    }
+
+    .tab-btn {
+        flex: 1;
+        justify-content: center;
+    }
+}
+
+/* ---------- Phones ---------- */
+@media (max-width: 640px) {
+    .topbar {
+        padding: 12px 16px;
+    }
+
+    .topbar nav {
+        gap: 8px;
+    }
+
+    .tab-btn {
+        flex-direction: column;
+        gap: 3px;
+        padding: 6px 2px;
+    }
+
+    main {
+        padding: 16px 16px 48px;
+    }
+
+    .grid {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 12px;
+    }
+
+    .form-page {
+        margin: 0 auto;
+        padding: 20px;
+    }
+
+    /* Poster beside the title, everything else at full width below. */
+    .show-header {
+        display: grid;
+        grid-template-columns: 96px 1fr;
+        gap: 0 16px;
+        padding: 16px;
+        background-image:
+            linear-gradient(
+                color-mix(in srgb, var(--bg-card) 75%, transparent),
+                var(--bg-card) 200px
+            ),
+            var(--backdrop, none);
+        background-size: auto, auto 220px;
+        background-position: top;
+        background-repeat: no-repeat;
+    }
+
+    .show-header .details {
+        display: contents;
+    }
+
+    .show-header .poster {
+        width: 96px;
+        min-width: 0;
+        grid-row: 1 / 3;
+        margin-bottom: 16px;
+    }
+
+    .show-header .status-badge {
+        align-self: end;
+        justify-self: start;
+    }
+
+    .show-header .overview,
+    .show-header .actions,
+    .show-header .msg {
+        grid-column: 1 / -1;
+    }
+
+    .season-header {
+        padding-right: 185px;
+    }
+
+    .season-actions {
+        right: 12px;
+    }
+
+    .episode-row {
+        gap: 10px;
+        padding: 12px 16px;
+    }
+
+    .episode-row .ep-num {
+        width: 28px;
+    }
+}
+
+/* Fingers need more to aim at than a mouse does. */
+@media (pointer: coarse) {
+    .btn {
+        min-height: 44px;
+    }
+
+    .season-actions {
+        top: 9px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    * {
+        transition: none !important;
+        animation: none !important;
+    }
+
+    .show-card:hover {
+        transform: none;
+    }
 }

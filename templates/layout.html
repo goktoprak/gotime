@@ -17,6 +17,20 @@
             <nav>{{ block "topbar-nav" . }}{{ end }}</nav>
         </div>
         <main>{{ block "content" . }}{{ end }}</main>
+        <script>
+            // Forms that wait on TMDB can take a while. The stylesheet shows
+            // a busy form as such.
+            addEventListener("submit", (event) => {
+                if (!event.defaultPrevented)
+                    event.target.setAttribute("aria-busy", "true");
+            });
+            // Back can bring this page up as it was left, still busy.
+            addEventListener("pageshow", () => {
+                document
+                    .querySelector("form[aria-busy]")
+                    ?.removeAttribute("aria-busy");
+            });
+        </script>
     </body>
 </html>
 {{- end}}

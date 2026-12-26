@@ -18,7 +18,7 @@ into the request's target. */}} {{define "category-badge" -}}
 </div>
 {{- end}} {{define "season-progress" -}}
 <div
-    class="progress"
+    class="progress{{ if and .TotalCount (eq .WatchedCount .TotalCount) }} done{{ end }}"
     id="season-progress-{{ .ID }}"
     {{
     if
@@ -30,6 +30,11 @@ into the request's target. */}} {{define "category-badge" -}}
     }}
 >
     {{ .WatchedCount }} / {{ .TotalCount }} watched
+    <progress
+        value="{{ .WatchedCount }}"
+        max="{{ .TotalCount }}"
+        aria-hidden="true"
+    ></progress>
 </div>
 {{- end}} {{define "episode-list" -}}
 <div
@@ -47,7 +52,7 @@ into the request's target. */}} {{define "category-badge" -}}
     {{- range .Episodes }} {{ template "episode-row" . }} {{- end }}
 </div>
 {{- end}} {{define "episode-row" -}}
-<div class="episode-row" id="episode-{{ .ID }}">
+<label class="episode-row" id="episode-{{ .ID }}">
     <input
         type="checkbox"
         name="watched"
@@ -59,12 +64,12 @@ into the request's target. */}} {{define "category-badge" -}}
         }}
         hx-post="/episodes/{{ .ID }}/toggle"
         hx-swap="none"
-        aria-label="Watched"
+        aria-label="Watched E{{ .EpisodeNumber }} {{ .DisplayName }}"
     />
     <span class="ep-num">E{{ .EpisodeNumber }}</span>
     <span class="ep-name">{{ .DisplayName }}</span>
     <span class="ep-date">{{ .AirDate }}</span>
-</div>
+</label>
 {{- end}} {{define "notice" -}}
 <div
     class="{{ .Class }}"
@@ -78,6 +83,6 @@ into the request's target. */}} {{define "category-badge" -}}
     end
     }}
 >
-    {{ .Text }}
+    {{- .Text -}}
 </div>
 {{- end}}
