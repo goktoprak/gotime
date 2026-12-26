@@ -296,6 +296,7 @@ main {
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
 }
 
 .show-card .info .sub {
@@ -729,7 +730,9 @@ form[aria-busy] .btn {
                 var(--bg-card) 200px
             ),
             var(--backdrop, none);
-        background-size: auto, auto 220px;
+        background-size:
+            auto,
+            auto 220px;
         background-position: top;
         background-repeat: no-repeat;
     }

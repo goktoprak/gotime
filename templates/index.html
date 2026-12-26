@@ -3,7 +3,13 @@
     {{- range .Tabs }}
     <a
         class="tab-btn{{ if .Active }} active{{ end }}"
-        {{ if .Active }}aria-current="page"{{ end }}
+        {{
+        if
+        .Active
+        }}aria-current="page"
+        {{
+        end
+        }}
         href="/?tab={{ .Category }}"
     >
         {{ .Category.Label }}<span class="count">{{ .Count }}</span>

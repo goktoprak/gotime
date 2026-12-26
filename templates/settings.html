@@ -11,7 +11,11 @@
         <form
             method="post"
             action="/settings/apikey/delete"
-            onsubmit="return confirm(&#39;Remove the saved TMDB API key? You will need to add it again to fetch or refresh shows.&#39;)"
+            onsubmit="
+                return confirm(
+                    'Remove the saved TMDB API key? You will need to add it again to fetch or refresh shows.',
+                );
+            "
         >
             <button class="btn btn-danger" type="submit">Delete API Key</button>
         </form>
