@@ -53,9 +53,6 @@ CREATE TABLE IF NOT EXISTS episodes (
     watched_at TEXT,
     UNIQUE(season_id, tmdb_episode_number)
 );
-
-CREATE INDEX IF NOT EXISTS idx_seasons_show_id ON seasons(show_id);
-CREATE INDEX IF NOT EXISTS idx_episodes_season_id ON episodes(season_id);
 `
 
 // openDB opens (creating if missing) the SQLite database at path and brings

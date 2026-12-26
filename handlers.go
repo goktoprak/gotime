@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -429,13 +428,14 @@ func (a *App) deleteShow(w http.ResponseWriter, r *http.Request) {
 //
 // The three actions htmx drives. Each answers with the seasons its change
 // touched, marked for out-of-band swaps, so the open season panels and the
-// scroll position survive a click. Submitted as a plain form instead - no
-// JavaScript - each falls back to a redirect and a full re-render, which
-// lands on exactly the same state.
+// scroll position survive a click. A POST without htmx's header gets a
+// redirect and a full re-render instead, which lands on exactly the same
+// state. With JavaScript off, only the season and show buttons send one: an
+// episode's checkbox is not in a form.
 
 // watchAction is all three: extract the id, mutate, and answer with what
 // the mutation says it touched. The store decides how much that is - one
-// season for a toggle or a season mark, every season for a show mark - so
+// season for an episode or a season mark, every season for a show mark - so
 // there is nothing here to vary per action.
 func (a *App) watchAction(w http.ResponseWriter, r *http.Request,
 	mutate func(context.Context, int64) (WatchUpdate, error)) {
@@ -470,8 +470,13 @@ func (a *App) watchAction(w http.ResponseWriter, r *http.Request,
 	renderFragments(w, parts...)
 }
 
-func (a *App) toggleEpisode(w http.ResponseWriter, r *http.Request) {
-	a.watchAction(w, r, a.store.ToggleEpisode)
+// setEpisodeWatched stores what the checkbox shows. A browser sends a
+// checkbox's value only while it is ticked, so no value means unwatched.
+func (a *App) setEpisodeWatched(w http.ResponseWriter, r *http.Request) {
+	watched := r.FormValue("watched") != ""
+	a.watchAction(w, r, func(ctx context.Context, episodeID int64) (WatchUpdate, error) {
+		return a.store.SetEpisodeWatched(ctx, episodeID, watched)
+	})
 }
 
 func (a *App) markSeason(w http.ResponseWriter, r *http.Request) {
@@ -486,21 +491,17 @@ func (a *App) markShow(w http.ResponseWriter, r *http.Request) {
 
 // actionError reports a failed mutation. An htmx caller is told to reload
 // the page: whatever it optimistically showed is now wrong, and a reload
-// both restores the truth and picks up the flash message.
+// both restores the truth and picks up the flash message. A plain form
+// submission gets the error page itself.
 func (a *App) actionError(w http.ResponseWriter, r *http.Request, err error) {
-	if isNotFound(err) {
+	if isNotFound(err) || !isHTMX(r) {
 		a.storeError(w, r, err)
 		return
 	}
 	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-	setFlash(w, errorMsg(err.Error()))
-
-	if isHTMX(r) {
-		w.Header().Set("HX-Refresh", "true")
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	a.redirectBack(w, r)
+	setFlash(w, errorMsg(serverErrorMsg))
+	w.Header().Set("HX-Refresh", "true")
+	w.WriteHeader(http.StatusOK)
 }
 
 // storeError renders a store failure: a missing row as the 404 page,
@@ -519,9 +520,12 @@ func (a *App) storeError(w http.ResponseWriter, r *http.Request, err error) {
 	a.serverError(w, r, err)
 }
 
+// What the user reads when the server fails. The error itself is only logged.
+const serverErrorMsg = "Something went wrong. Check the server log."
+
 func (a *App) serverError(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-	http.Error(w, "Something went wrong. Check the server log.", http.StatusInternalServerError)
+	http.Error(w, serverErrorMsg, http.StatusInternalServerError)
 }
 
 func (a *App) notFoundPage(w http.ResponseWriter, r *http.Request) {
@@ -544,17 +548,6 @@ func isHTMX(r *http.Request) bool { return r.Header.Get("HX-Request") == "true" 
 
 func (a *App) redirectToShow(w http.ResponseWriter, r *http.Request, showID int64) {
 	http.Redirect(w, r, fmt.Sprintf("/show/%d", showID), http.StatusSeeOther)
-}
-
-// redirectBack returns to the page the request came from, for the no-script
-// path where there is no show id to hand. Only a same-host referer is
-// followed, so a link from elsewhere can't aim the redirect off-site.
-func (a *App) redirectBack(w http.ResponseWriter, r *http.Request) {
-	target := "/"
-	if ref, err := url.Parse(r.Referer()); err == nil && ref.Host == r.Host && ref.Path != "" {
-		target = ref.RequestURI()
-	}
-	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 func plural(n int) string {

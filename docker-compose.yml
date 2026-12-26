@@ -10,7 +10,7 @@ services:
     # shared network, as http://gotime:3000. Uncomment to also reach it
     # directly from the host, e.g. for a first run before the proxy exists.
     # ports:
-    #   - "3000:3000"
+    #   - "127.0.0.1:3000:3000"
 
 networks:
   # The network Nginx Proxy Manager is already on. `external: true` means

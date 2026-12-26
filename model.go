@@ -10,7 +10,7 @@ import (
 // user, and only ever computed on the server.
 //
 // The values are the strings stored in the `category` column, and they
-// double as the CSS modifier on `.status-badge` and `.tab-btn`.
+// double as the CSS modifier on `.status-badge` and the ?tab= query value.
 type Category string
 
 const (
@@ -38,10 +38,6 @@ func (c Category) Label() string {
 	}
 	return string(c)
 }
-
-// String is the stored and serialised form, used as a CSS class and in the
-// ?tab= query parameter.
-func (c Category) String() string { return string(c) }
 
 // ParseCategory reads the stored form back. Anything else - a hand-edited
 // database, a mangled URL, a stale cookie - is not a category.

@@ -3,7 +3,9 @@
 A local, personal-use TV show/episode tracker: one Go binary rendering
 plain HTML, with everything it knows in a single SQLite file.
 
-Nothing is sent anywhere except to `api.themoviedb.org`.
+The server talks only to `api.themoviedb.org`. The pages load posters and
+backdrops from `https://image.tmdb.org`, so that host sees your IP address and
+which images you load.
 
 ## Running it
 
@@ -16,13 +18,19 @@ Then open http://localhost:3000.
 The database is created at `./gotime.db` on first run. Two flags, both
 with environment-variable equivalents:
 
-| Flag | Environment | Default | |
-|---|---|---|---|
-| `-db` | `GOTIME_DB` | `gotime.db` | path to the SQLite database |
-| `-bind` | `GOTIME_BIND` | `0.0.0.0:3000` | address to listen on |
+| Flag    | Environment   | Default          |                                                            |
+| ------- | ------------- | ---------------- | ---------------------------------------------------------- |
+| `-db`   | `GOTIME_DB`   | `gotime.db`      | path to the SQLite database                                |
+| `-bind` | `GOTIME_BIND` | `127.0.0.1:3000` | address to listen on; the Docker image sets `0.0.0.0:3000` |
+
+GoTime has no login. Anyone who can reach it can change or delete shows and
+download the backup, which includes your TMDB key. That is why the default
+address answers only the machine it runs on. To open it to every device on
+your network, or to a proxy on another machine or in a container, set
+`-bind`:
 
 ```bash
-go run . -db /var/lib/gotime/gotime.db -bind 127.0.0.1:8080
+go run . -db /var/lib/gotime/gotime.db -bind 0.0.0.0:3000
 ```
 
 To build a single binary instead — the stylesheet, htmx and every template
@@ -32,8 +40,8 @@ are compiled into it, so there is nothing to deploy beside it:
 go build -o gotime .
 ```
 
-There is no cgo, no build step, and no Node. `go build` on any platform Go
-supports produces a working binary, including cross-compiled ones:
+There is no cgo, no build step, and no Node. `go build` on any platform the
+SQLite driver supports produces a working binary, including cross-compiled ones:
 
 ```bash
 GOOS=linux GOARCH=arm64 go build -o gotime-pi .
@@ -43,19 +51,30 @@ GOOS=linux GOARCH=arm64 go build -o gotime-pi .
 
 The server speaks plain HTTP and terminates nothing — TLS belongs to the
 proxy in front of it. It reads no `X-Forwarded-*` headers and builds no
-absolute URLs, so there is nothing to configure on this side beyond pointing
-the proxy at it; every redirect it issues is a bare path.
+absolute URLs, so there is nothing to configure on this side beyond a `-bind`
+address the proxy can reach; every redirect it issues is a bare path.
 
 `docker-compose.yml` assumes that shape: it joins an existing `proxy` network
 and publishes no port, so Nginx Proxy Manager forwards to `gotime:3000` over
-the docker network and the container is unreachable from anywhere else.
+the docker network. Other containers on that network can reach it too.
 Rename the network to match yours, and uncomment the `ports:` block if you
 also want to reach it directly from the host.
+
+If you open the proxy over plain HTTP, it has to pass on the `Host` header the
+browser sent, port included, as current versions of Nginx Proxy Manager do by
+default. GoTime compares that header with the browser's `Origin` to refuse
+forms sent by other sites, so a proxy that rewrites it makes every action fail
+with a 403.
+
+GoTime has no login, so the password is the proxy's job. Set one up before
+the app is reachable from the internet (in Nginx Proxy Manager, that is an
+Access List), or anyone who finds the address can delete shows and download
+the backup with your TMDB key in it.
 
 One request is long: **Refresh All** re-reads every tracked show from TMDB in
 a single POST. That is roughly 32 seconds for 261 shows — the client holds
 the connection open throughout, so it has to fit inside the proxy's read
-timeout (Nginx Proxy Manager's default is 60 seconds). If your library is
+timeout (Nginx Proxy Manager's default is 90 seconds). If your library is
 large enough to approach that, raise `proxy_read_timeout` in the proxy host's
 Advanced tab. The rate the app fetches at is deliberate and explained in
 [tmdb.go](tmdb.go); refreshing faster would mean TMDB refusing requests.
@@ -65,10 +84,13 @@ docker compose up -d
 ```
 
 The database lives on the `gotime_data` volume at `/data/gotime.db`. To
-start from a database you already have, copy it in before the first start:
+start from a database you already have, copy it in before the first start by
+running this instead:
 
 ```bash
+docker compose create
 docker compose cp gotime.db gotime:/data/gotime.db
+docker compose up -d
 ```
 
 ## First run
@@ -95,13 +117,15 @@ If a show is `Ongoing` or `Finished` and you hit **Refresh Metadata** and
 TMDB has added episodes since you last checked, it drops back to `Watching`
 automatically, since not everything is watched anymore.
 
-A refresh also removes seasons and episodes TMDB has *stopped* reporting, so
+A refresh also removes seasons and episodes TMDB has _stopped_ reporting, so
 what's stored matches what TMDB currently says. This deletes whatever you'd
 marked watched on them, which can't be undone — the alternative was episodes
 that no longer exist lingering forever, inflating a season's progress and
 counting toward its category. Two exceptions: a refresh that comes back with
 no seasons at all is treated as a bad answer and removes nothing, and a
 season TMDB lists with no episodes yet is honoured as the real state it is.
+If TMDB counts episodes for a season but its page is missing or lists none, the
+refresh fails and nothing is changed.
 
 **Specials** (TMDB season 0) are excluded from these rules entirely. They're
 stored, shown, and individually checkable, but whether they're watched has no
@@ -152,7 +176,7 @@ gotime/
 │   └── *.html         -- one file per page
 └── static/
     ├── style.css      -- hand-written, no framework
-    └── htmx.min.js    -- vendored, so nothing is fetched from a CDN
+    └── htmx.min.js    -- vendored, not fetched from a CDN
 ```
 
 ## Notes on the design
@@ -164,23 +188,24 @@ wrong. `TestReopeningADatabaseKeepsEverything` runs it back over a database
 that already has data and checks that nothing was disturbed.
 
 **HTML is the API.** There is no JSON API and no client-side router: every
-page is rendered server-side and every mutation is a form POST that
-redirects. The `Show`, `Season` and `Episode` types never have to cross a
-wire, so they're just Go structs.
+page is rendered server-side and every mutation is a POST that answers with a
+redirect or an HTML fragment. The `Show`, `Season` and `Episode` types never
+have to cross a wire, so they're just Go structs.
 
 **htmx does exactly one job.** Ticking episodes off is the one interaction
 where a full page reload would be intolerable, so the three mark-watched
 actions answer with the fragments they changed — every season they touched,
 each one's progress line and episode list, plus the show's category badge —
 marked `hx-swap-oob`. The season is the unit even for a single tick, which
-is why one code path serves all three. Everything else on the show page
-(refresh, delete, add, settings) is a plain form. With JavaScript switched
-off, those three actions fall back to a redirect and a full re-render, which
-lands on the same state.
+is why one code path serves all three. Everything else (refresh, delete, add,
+settings) is a plain form. With JavaScript switched off, the two mark-watched
+buttons fall back to a redirect and a full re-render, which lands on the same
+state. The checkbox for a single episode needs JavaScript: without it, ticking
+saves nothing.
 
 **Seasons are `<details>` elements.** Opening and closing a season is the
 browser's job, which is why an htmx swap of a season's contents doesn't
-disturb which panels are open. The "Mark season watched" button sits *over*
+disturb which panels are open. The "Mark season watched" button sits _over_
 the header rather than inside it, so clicking it can't also collapse the
 season.
 

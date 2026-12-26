@@ -301,7 +301,7 @@ func TestTheDashboardTabRemembersItselfAndCounts(t *testing.T) {
 
 // The three htmx actions answer with out-of-band fragments, so one click
 // updates the row, the season's progress line and the category badge.
-func TestTogglingAnEpisodeAnswersWithSwappableFragments(t *testing.T) {
+func TestTickingAnEpisodeAnswersWithSwappableFragments(t *testing.T) {
 	app, handler := testApp(t)
 	show := seedFullShow(t, app)
 	detail, err := app.store.Detail(ctx(), show.ID)
@@ -311,7 +311,7 @@ func TestTogglingAnEpisodeAnswersWithSwappableFragments(t *testing.T) {
 	season := detail.Seasons[0]
 	episode := season.Episodes[0]
 
-	body := post(t, handler, "/episodes/"+itoa(episode.ID)+"/toggle", true, nil).Body.String()
+	body := post(t, handler, "/episodes/"+itoa(episode.ID)+"/toggle", true, ticked).Body.String()
 
 	for _, want := range []string{
 		`id="episodes-` + itoa(season.ID) + `"`,
@@ -336,7 +336,47 @@ func TestTogglingAnEpisodeAnswersWithSwappableFragments(t *testing.T) {
 	}
 	// The other season was not touched, so it is not in the answer.
 	if other := detail.Seasons[1]; strings.Contains(body, `id="episodes-`+itoa(other.ID)+`"`) {
-		t.Error("a season the toggle did not touch was swapped")
+		t.Error("a season the tick did not touch was swapped")
+	}
+}
+
+// ticked is what a browser sends for a checkbox named "watched" that is
+// ticked. One that is not ticked sends nothing.
+var ticked = url.Values{"watched": {"on"}}
+
+// Regression: each tick used to flip whatever was stored, so ticking an
+// episode on a phone and then on a laptop that still showed it as unwatched
+// unwatched it again.
+func TestTickingAnEpisodeOnTwoDevicesLeavesItWatched(t *testing.T) {
+	app, handler := testApp(t)
+	show := seedFullShow(t, app)
+	detail, err := app.store.Detail(ctx(), show.ID)
+	if err != nil {
+		t.Fatalf("reading detail: %v", err)
+	}
+	path := "/episodes/" + itoa(detail.Seasons[0].Episodes[0].ID) + "/toggle"
+
+	// Without its name the checkbox sends nothing, and every tick would
+	// arrive as "unwatched".
+	page := get(t, handler, "/show/"+itoa(show.ID)).Body.String()
+	if !strings.Contains(page, `<input type="checkbox" name="watched"`) {
+		t.Error("the checkbox does not send its value")
+	}
+
+	for _, step := range []struct {
+		name string
+		form url.Values
+		want string
+	}{
+		{"phone ticks", ticked, "1 / 2 watched"},
+		{"laptop ticks", ticked, "1 / 2 watched"},
+		{"phone unticks", nil, "0 / 2 watched"},
+		{"laptop unticks", nil, "0 / 2 watched"},
+	} {
+		body := post(t, handler, path, true, step.form).Body.String()
+		if !strings.Contains(body, step.want) {
+			t.Errorf("%s: response does not contain %q\n%s", step.name, step.want, body)
+		}
 	}
 }
 
@@ -370,15 +410,16 @@ func TestMarkingAShowSwapsEverySeason(t *testing.T) {
 	}
 }
 
-// Without JavaScript the same actions are plain form posts, and have to
-// land back on the show page having done the same thing.
+// A POST without htmx's header has to land back on the show page having done
+// the same thing. All three routes answer it, though with JavaScript off the
+// page sends one only for a season or a show, never for a single episode.
 func TestTheSameActionsWorkWithoutHTMX(t *testing.T) {
 	app, handler := testApp(t)
 	show := seedFullShow(t, app)
 	detail, _ := app.store.Detail(ctx(), show.ID)
 	episode := detail.Seasons[0].Episodes[0]
 
-	rec := post(t, handler, "/episodes/"+itoa(episode.ID)+"/toggle", false, nil)
+	rec := post(t, handler, "/episodes/"+itoa(episode.ID)+"/toggle", false, ticked)
 	if rec.Code != http.StatusSeeOther {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusSeeOther)
 	}
@@ -392,6 +433,43 @@ func TestTheSameActionsWorkWithoutHTMX(t *testing.T) {
 	}
 	if updated := detail.Seasons[0].Episodes[0]; !updated.Watched {
 		t.Errorf("episode watched = %v, want true", updated.Watched)
+	}
+}
+
+// The text of a database error is for the log. The page gets a plain sentence
+// instead, on both ways a mark can be sent.
+func TestAFailedMarkDoesNotShowTheDatabaseError(t *testing.T) {
+	app, handler := testApp(t)
+	show := seedFullShow(t, app)
+	path := "/shows/" + itoa(show.ID) + "/mark-watched"
+
+	app.store.db.Close()
+	_, dbErr := app.store.MarkShow(ctx(), show.ID)
+	if dbErr == nil {
+		t.Fatal("marking a show should fail with the database closed")
+	}
+
+	// htmx is told to reload, and the message waits in the cookie for that.
+	// Read from the cookie here, since no page that needs the database loads.
+	rec := post(t, handler, path, true, nil)
+	if got := rec.Header().Get("HX-Refresh"); got != "true" {
+		t.Errorf("HX-Refresh = %q, want true", got)
+	}
+	reload := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, c := range rec.Result().Cookies() {
+		reload.AddCookie(c)
+	}
+	flash := takeFlash(httptest.NewRecorder(), reload)
+	if flash.Tone != "error" || flash.Text == "" || strings.Contains(flash.Text, dbErr.Error()) {
+		t.Errorf("flash = %+v, want an error message without %q", flash, dbErr)
+	}
+
+	rec = post(t, handler, path, false, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+	if strings.Contains(rec.Body.String(), dbErr.Error()) {
+		t.Errorf("the error page shows the database error: %s", rec.Body.String())
 	}
 }
 
@@ -601,7 +679,7 @@ func TestRefreshingAShowPullsNewEpisodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading detail: %v", err)
 	}
-	if _, err := app.store.ToggleEpisode(ctx(), detail.Seasons[0].Episodes[0].ID); err != nil {
+	if _, err := app.store.SetEpisodeWatched(ctx(), detail.Seasons[0].Episodes[0].ID, true); err != nil {
 		t.Fatalf("marking: %v", err)
 	}
 
@@ -628,6 +706,69 @@ func TestRefreshingAShowPullsNewEpisodes(t *testing.T) {
 	}
 	if detail.Seasons[0].Episodes[2].Watched {
 		t.Error("the new episode arrived already watched")
+	}
+}
+
+// A season TMDB counts episodes for but returns none of is TMDB contradicting
+// itself. Reading that as an empty season would delete every watched mark in
+// it, permanently, so the refresh has to fail and write nothing.
+func TestRefreshingWhenASeasonComesBackEmptyKeepsTheWatchedMarks(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"missing page", http.StatusNotFound, `{"success":false,"status_code":34}`},
+		{"no episodes on the page", http.StatusOK, `{"episodes":[]}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/season/2") {
+					w.WriteHeader(c.status)
+					w.Write([]byte(c.body))
+					return
+				}
+				serveTMDB(w, r, fullShow())
+			}))
+			t.Cleanup(server.Close)
+
+			app, handler := appWithTMDB(t, server)
+			show := seedFullShow(t, app)
+			if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
+				t.Fatalf("setting key: %v", err)
+			}
+			if _, err := app.store.MarkShow(ctx(), show.ID); err != nil {
+				t.Fatalf("marking: %v", err)
+			}
+
+			rec := post(t, handler, "/shows/"+itoa(show.ID)+"/refresh", false, nil)
+			page := flashPage(t, handler, rec)
+			if !strings.Contains(page, "TMDB is having trouble right now. Try again in a moment.") {
+				t.Error("the show page should explain the upstream failure")
+			}
+			for _, wrong := range []string{"Metadata refreshed.", "no show with that ID"} {
+				if strings.Contains(page, wrong) {
+					t.Errorf("the show page says %q", wrong)
+				}
+			}
+
+			detail, err := app.store.Detail(ctx(), show.ID)
+			if err != nil {
+				t.Fatalf("reading detail: %v", err)
+			}
+			var watched int
+			for _, season := range detail.Seasons {
+				for _, episode := range season.Episodes {
+					if episode.Watched {
+						watched++
+					}
+				}
+			}
+			if watched != 5 {
+				t.Errorf("%d watched marks after the failed refresh, want all 5", watched)
+			}
+		})
 	}
 }
 
@@ -678,6 +819,60 @@ func TestDeletingAShowRedirectsHomeWithAMessage(t *testing.T) {
 	}
 }
 
+// There is no login, so the browser's word on where a request came from is
+// all that stops another site's page from submitting a form to the app.
+func TestAnotherSiteCannotSubmitAForm(t *testing.T) {
+	cases := []struct {
+		name      string
+		fetchSite string
+		origin    string
+		status    int
+	}{
+		{"another site", "cross-site", "https://evil.example", http.StatusForbidden},
+		// Browsers leave Sec-Fetch-Site out over plain HTTP to anything but
+		// localhost, which leaves Origin and Host to compare. httptest
+		// requests are for the host example.com.
+		{"another site over plain HTTP", "", "http://evil.example", http.StatusForbidden},
+		{"the app itself", "same-origin", "https://example.com", http.StatusSeeOther},
+		{"the app itself over plain HTTP", "", "http://example.com", http.StatusSeeOther},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			app, handler := testApp(t)
+			show := seedFullShow(t, app)
+
+			req := httptest.NewRequest(http.MethodPost, "/shows/"+itoa(show.ID)+"/delete", nil)
+			req.Header.Set("Origin", c.origin)
+			if c.fetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", c.fetchSite)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != c.status {
+				t.Errorf("status = %d, want %d", rec.Code, c.status)
+			}
+
+			list, err := app.store.ListShows(ctx())
+			if err != nil {
+				t.Fatalf("listing: %v", err)
+			}
+			if kept, want := len(list) == 1, c.status == http.StatusForbidden; kept != want {
+				t.Errorf("show still exists = %v, want %v", kept, want)
+			}
+		})
+	}
+
+	// Following a link from another site is not submitting a form.
+	_, handler := testApp(t)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("a link from another site: status = %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
 func TestSettingsShowsAMaskedKeyOnly(t *testing.T) {
 	app, handler := testApp(t)
 	if err := app.store.SetAPIKey(ctx(), "abcdef1234567890"); err != nil {
@@ -690,6 +885,79 @@ func TestSettingsShowsAMaskedKeyOnly(t *testing.T) {
 	}
 	if !strings.Contains(body, "************7890") {
 		t.Error("the settings page should show the masked key")
+	}
+}
+
+// A backup needs no TMDB key, so the link to it must not depend on one.
+func TestSettingsLinksToTheBackupWithAndWithoutAKey(t *testing.T) {
+	app, handler := testApp(t)
+	for _, key := range []string{"", "abcdef1234567890"} {
+		if err := app.store.SetAPIKey(ctx(), key); err != nil {
+			t.Fatalf("setting key: %v", err)
+		}
+		if !strings.Contains(get(t, handler, "/settings").Body.String(), `href="/export"`) {
+			t.Errorf("with key %q, the settings page does not link to the backup", key)
+		}
+	}
+}
+
+// Settings takes a new key only once TMDB has accepted it. A typo stored over
+// a working key would break every add and refresh until someone noticed.
+func TestSavingAnAPIKeyStoresOnlyOneTMDBAccepts(t *testing.T) {
+	cases := []struct {
+		name     string
+		key      string
+		stored   string
+		message  string
+		requests int32
+	}{
+		// Pasting a key tends to bring spaces along.
+		{"accepted", "  good-key ", "good-key", "API key saved.", 1},
+		{"rejected", "bad-key", "old-key", "TMDB did not accept the API key.", 1},
+		{"blank", "", "old-key", "Please enter an API key.", 0},
+		{"only spaces", "   ", "old-key", "Please enter an API key.", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tmdb, requests := fakeTMDB(t, 0, -1, 0)
+			app := &App{store: testStore(t), tmdb: tmdb}
+			handler := routes(app)
+			if err := app.store.SetAPIKey(ctx(), "old-key"); err != nil {
+				t.Fatalf("setting key: %v", err)
+			}
+
+			rec := post(t, handler, "/settings/apikey", false, url.Values{"api_key": {c.key}})
+			if got := rec.Header().Get("Location"); got != "/settings" {
+				t.Fatalf("redirected to %q, want /settings", got)
+			}
+			if page := flashPage(t, handler, rec); !strings.Contains(page, c.message) {
+				t.Errorf("settings page does not say %q", c.message)
+			}
+			if got, err := app.store.APIKey(ctx()); err != nil || got != c.stored {
+				t.Errorf("stored key = %q (err %v), want %q", got, err, c.stored)
+			}
+			if got := atomic.LoadInt32(requests); got != c.requests {
+				t.Errorf("made %d requests to TMDB, want %d", got, c.requests)
+			}
+		})
+	}
+}
+
+func TestDeletingTheAPIKeyClearsIt(t *testing.T) {
+	app, handler := testApp(t)
+	if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
+		t.Fatalf("setting key: %v", err)
+	}
+
+	rec := post(t, handler, "/settings/apikey/delete", false, nil)
+	if got := rec.Header().Get("Location"); got != "/settings" {
+		t.Fatalf("redirected to %q, want /settings", got)
+	}
+	if page := flashPage(t, handler, rec); !strings.Contains(page, "API key removed.") {
+		t.Error("the settings page should confirm the removal")
+	}
+	if got, err := app.store.APIKey(ctx()); err != nil || got != "" {
+		t.Errorf("stored key = %q (err %v), want none", got, err)
 	}
 }
 

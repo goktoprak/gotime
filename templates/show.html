@@ -1,12 +1,31 @@
 {{define "topbar-nav" -}}
 <a href="/" class="btn">← Back</a>
 <a href="/settings" class="btn">Settings</a>
-{{- end}}
-
-{{define "content" -}}
-{{ with .Detail }}
-<div class="show-header"{{ with backdropURL .BackdropPath }} style="background-image:linear-gradient(90deg, rgba(26,29,36,1) 30%, rgba(26,29,36,0.6)), url('{{ . }}'); background-size:cover; background-position:center;"{{ end }}>
-    <div class="poster"{{ with posterURL .PosterPath }} style="background-image:url('{{ . }}')"{{ end }}></div>
+{{- end}} {{define "content" -}} {{ with .Detail }}
+<div
+    class="show-header"
+    {{
+    with
+    backdropURL
+    .BackdropPath
+    }}
+    style="background-image:linear-gradient(90deg, rgba(26,29,36,1) 30%, rgba(26,29,36,0.6)), url('{{ . }}'); background-size:cover; background-position:center;"
+    {{
+    end
+    }}
+>
+    <div
+        class="poster"
+        {{
+        with
+        posterURL
+        .PosterPath
+        }}
+        style="background-image:url('{{ . }}')"
+        {{
+        end
+        }}
+    ></div>
     <div class="details">
         {{ template "category-badge" (badge .Show) }}
         <h2>{{ .Name }}</h2>
@@ -15,13 +34,26 @@
             <form method="post" action="/shows/{{ .ID }}/refresh">
                 <button class="btn" type="submit">Refresh Metadata</button>
             </form>
-            <form method="post" action="/shows/{{ .ID }}/mark-watched"
-                  hx-post="/shows/{{ .ID }}/mark-watched" hx-swap="none">
+            <form
+                method="post"
+                action="/shows/{{ .ID }}/mark-watched"
+                hx-post="/shows/{{ .ID }}/mark-watched"
+                hx-swap="none"
+            >
                 <button class="btn" type="submit">Mark All Watched</button>
             </form>
-            <form method="post" action="/shows/{{ .ID }}/delete"
-                  onsubmit="return confirm('Delete this show and all its watched progress?')">
-                <button class="btn btn-danger" type="submit">Delete Show</button>
+            <form
+                method="post"
+                action="/shows/{{ .ID }}/delete"
+                onsubmit="
+                    return confirm(
+                        'Delete this show and all its watched progress?',
+                    );
+                "
+            >
+                <button class="btn btn-danger" type="submit">
+                    Delete Show
+                </button>
             </form>
         </div>
         {{ template "notice" (notice $.Notice) }}
@@ -38,9 +70,16 @@
             </summary>
             {{ template "episode-list" (seasonView .) }}
         </details>
-        <form class="season-actions" method="post" action="/seasons/{{ .ID }}/mark-watched"
-              hx-post="/seasons/{{ .ID }}/mark-watched" hx-swap="none">
-            <button class="btn mark-season-btn" type="submit">Mark season watched</button>
+        <form
+            class="season-actions"
+            method="post"
+            action="/seasons/{{ .ID }}/mark-watched"
+            hx-post="/seasons/{{ .ID }}/mark-watched"
+            hx-swap="none"
+        >
+            <button class="btn mark-season-btn" type="submit">
+                Mark season watched
+            </button>
         </form>
     </div>
     {{- else }}
@@ -49,5 +88,31 @@
     </div>
     {{- end }}
 </div>
-{{ end }}
+{{ end }} {{/* A box is ticked the moment it is clicked, and htmx says nothing
+when the request behind it fails. */}}
+<script>
+    let warning;
+    document.addEventListener("htmx:sendError", (event) => {
+        // defaultChecked is what the server last rendered. On the two forms
+        // this does nothing.
+        const box = event.detail.elt;
+        box.checked = box.defaultChecked;
+        // Delayed, so that requests failing together share one message.
+        clearTimeout(warning);
+        warning = setTimeout(
+            alert,
+            100,
+            "Not saved: GoTime could not be reached. Check the connection and try again.",
+        );
+    });
+    // An error answer means this page no longer matches the server.
+    document.addEventListener(
+        "htmx:responseError",
+        () => {
+            alert("Not saved. The page will now reload to show what is saved.");
+            location.reload();
+        },
+        { once: true },
+    );
+</script>
 {{- end}}

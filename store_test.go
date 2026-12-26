@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -290,15 +291,15 @@ func TestUnwatchingEverythingReturnsToWatchlist(t *testing.T) {
 	seasonID := addSeason(t, s, showID, 1, 1)
 	episodeID := episodeIDs(t, s, seasonID)[0]
 
-	if _, err := s.ToggleEpisode(ctx(), episodeID); err != nil {
-		t.Fatalf("toggling on: %v", err)
+	if _, err := s.SetEpisodeWatched(ctx(), episodeID, true); err != nil {
+		t.Fatalf("watching: %v", err)
 	}
 	if got := categoryOf(t, s, showID); got != Finished {
 		t.Fatalf("after watching, category = %q, want %q", got, Finished)
 	}
 
-	if _, err := s.ToggleEpisode(ctx(), episodeID); err != nil {
-		t.Fatalf("toggling off: %v", err)
+	if _, err := s.SetEpisodeWatched(ctx(), episodeID, false); err != nil {
+		t.Fatalf("unwatching: %v", err)
 	}
 	if got := categoryOf(t, s, showID); got != Watchlist {
 		t.Errorf("after unwatching, category = %q, want %q", got, Watchlist)
@@ -330,15 +331,15 @@ func TestANewEpisodeDropsAnOngoingShowBackToWatching(t *testing.T) {
 
 // ---------- marking watched ----------
 
-func TestTogglingAnEpisodeFlipsItAndRecomputesTheCategory(t *testing.T) {
+func TestWatchingAndUnwatchingAnEpisodeRecomputesTheCategory(t *testing.T) {
 	s := testStore(t)
 	showID := seedShow(t, s, "Ended", Watchlist)
 	seasonID := addSeason(t, s, showID, 1, 2)
 	episodeID := episodeIDs(t, s, seasonID)[0]
 
-	update, err := s.ToggleEpisode(ctx(), episodeID)
+	update, err := s.SetEpisodeWatched(ctx(), episodeID, true)
 	if err != nil {
-		t.Fatalf("toggling: %v", err)
+		t.Fatalf("watching: %v", err)
 	}
 	if update.Show.Category != Watching {
 		t.Errorf("returned category = %q, want %q", update.Show.Category, Watching)
@@ -348,17 +349,69 @@ func TestTogglingAnEpisodeFlipsItAndRecomputesTheCategory(t *testing.T) {
 	}
 
 	// Unwatching clears the timestamp too.
-	if _, err := s.ToggleEpisode(ctx(), episodeID); err != nil {
-		t.Fatalf("toggling back: %v", err)
+	update, err = s.SetEpisodeWatched(ctx(), episodeID, false)
+	if err != nil {
+		t.Fatalf("unwatching: %v", err)
+	}
+	if update.Show.Category != Watchlist {
+		t.Errorf("returned category = %q, want %q", update.Show.Category, Watchlist)
 	}
 	if got := watchedAtOf(t, s, episodeID); got != "" {
 		t.Errorf("watched_at = %q after unwatching, want empty", got)
 	}
 }
 
-func TestTogglingAnUnknownEpisodeIsNotFound(t *testing.T) {
+func TestWatchingAnEpisodeAgainKeepsTheOriginalWatchTime(t *testing.T) {
+	// Regression: this used to flip whatever was stored, so ticking the same
+	// episode on two devices left it unwatched and erased when it was watched.
 	s := testStore(t)
-	_, err := s.ToggleEpisode(ctx(), 999)
+	showID := seedShow(t, s, "Ended", Watchlist)
+	seasonID := addSeason(t, s, showID, 1, 2)
+	episodeID := episodeIDs(t, s, seasonID)[0]
+
+	if _, err := s.SetEpisodeWatched(ctx(), episodeID, true); err != nil {
+		t.Fatalf("watching: %v", err)
+	}
+	original := watchedAtOf(t, s, episodeID)
+
+	update, err := s.SetEpisodeWatched(ctx(), episodeID, true)
+	if err != nil {
+		t.Fatalf("watching again: %v", err)
+	}
+
+	if got := update.Seasons[0].WatchedCount(); got != 1 {
+		t.Errorf("%d episodes watched, want 1", got)
+	}
+	if got := watchedAtOf(t, s, episodeID); got != original {
+		t.Errorf("watched_at = %q, want the original %q", got, original)
+	}
+}
+
+func TestUnwatchingAnUnwatchedEpisodeChangesNothing(t *testing.T) {
+	s := testStore(t)
+	showID := seedShow(t, s, "Ended", Watchlist)
+	seasonID := addSeason(t, s, showID, 1, 2)
+	episodeID := episodeIDs(t, s, seasonID)[0]
+
+	update, err := s.SetEpisodeWatched(ctx(), episodeID, false)
+	if err != nil {
+		t.Fatalf("unwatching: %v", err)
+	}
+
+	if got := update.Seasons[0].WatchedCount(); got != 0 {
+		t.Errorf("%d episodes watched, want 0", got)
+	}
+	if got := watchedAtOf(t, s, episodeID); got != "" {
+		t.Errorf("watched_at = %q, want empty", got)
+	}
+	if got := categoryOf(t, s, showID); got != Watchlist {
+		t.Errorf("category = %q, want %q", got, Watchlist)
+	}
+}
+
+func TestWatchingAnUnknownEpisodeIsNotFound(t *testing.T) {
+	s := testStore(t)
+	_, err := s.SetEpisodeWatched(ctx(), 999, true)
 	if !isNotFound(err) {
 		t.Errorf("err = %v, want not found", err)
 	}
@@ -372,8 +425,8 @@ func TestMarkingASeasonAgainKeepsTheOriginalWatchTimes(t *testing.T) {
 	seasonID := addSeason(t, s, showID, 1, 3)
 	ids := episodeIDs(t, s, seasonID)
 
-	if _, err := s.ToggleEpisode(ctx(), ids[0]); err != nil {
-		t.Fatalf("toggling: %v", err)
+	if _, err := s.SetEpisodeWatched(ctx(), ids[0], true); err != nil {
+		t.Fatalf("watching: %v", err)
 	}
 	original := watchedAtOf(t, s, ids[0])
 
@@ -398,8 +451,8 @@ func TestMarkingAShowAgainKeepsTheOriginalWatchTimes(t *testing.T) {
 	seasonID := addSeason(t, s, showID, 1, 2)
 	ids := episodeIDs(t, s, seasonID)
 
-	if _, err := s.ToggleEpisode(ctx(), ids[0]); err != nil {
-		t.Fatalf("toggling: %v", err)
+	if _, err := s.SetEpisodeWatched(ctx(), ids[0], true); err != nil {
+		t.Fatalf("watching: %v", err)
 	}
 	original := watchedAtOf(t, s, ids[0])
 
@@ -465,15 +518,15 @@ func TestMarkingAnUnknownShowIsNotFound(t *testing.T) {
 // than the database on purpose: the value is built inside the transaction
 // that mutated, and it is the only thing the handler ever sees.
 
-func TestTogglingAnEpisodeReportsItsWholeSeason(t *testing.T) {
+func TestWatchingAnEpisodeReportsItsWholeSeason(t *testing.T) {
 	s := testStore(t)
 	showID := seedShow(t, s, "Ended", Watchlist)
 	first := addSeason(t, s, showID, 1, 3)
 	second := addSeason(t, s, showID, 2, 2)
 
-	update, err := s.ToggleEpisode(ctx(), episodeIDs(t, s, first)[0])
+	update, err := s.SetEpisodeWatched(ctx(), episodeIDs(t, s, first)[0], true)
 	if err != nil {
-		t.Fatalf("toggling: %v", err)
+		t.Fatalf("watching: %v", err)
 	}
 
 	if len(update.Seasons) != 1 {
@@ -573,6 +626,61 @@ func TestDetailGroupsEveryEpisodeUnderItsOwnSeason(t *testing.T) {
 	for i, episode := range detail.Seasons[1].Episodes {
 		if episode.EpisodeNumber != int64(i+1) {
 			t.Errorf("episode %d is numbered %d", i, episode.EpisodeNumber)
+		}
+	}
+}
+
+func TestDetailDuringARefreshKeepsEpisodesUnderTheirOwnSeason(t *testing.T) {
+	s := testStore(t)
+	show, err := s.InsertShow(ctx(), fetched("Returning Series", fetchedSeason(1, 2)))
+	if err != nil {
+		t.Fatalf("inserting: %v", err)
+	}
+
+	// Season 2 comes and goes for as long as the reads below run, so a
+	// refresh is always waiting to commit between two of Detail's queries.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			for _, refresh := range []*FetchedShow{
+				fetched("Returning Series", fetchedSeason(1, 2), fetchedSeason(2, 3)),
+				fetched("Returning Series", fetchedSeason(1, 2)),
+			} {
+				if _, err := s.ApplyRefresh(ctx(), show.ID, refresh); err != nil {
+					t.Errorf("refreshing: %v", err)
+					return
+				}
+			}
+		}
+	}()
+	// Deferred, so a failed read stops the refreshes too, before the
+	// database closes under them.
+	defer wg.Wait()
+	defer close(stop)
+
+	for range 50 {
+		detail, err := s.Detail(ctx(), show.ID)
+		if err != nil {
+			t.Fatalf("reading detail: %v", err)
+		}
+		if got := len(detail.Seasons[0].Episodes); got != 2 {
+			t.Fatalf("season 1 has %d episodes, want 2", got)
+		}
+		for _, season := range detail.Seasons {
+			for _, episode := range season.Episodes {
+				if episode.SeasonID != season.ID {
+					t.Fatalf("episode of season id %d filed under season id %d",
+						episode.SeasonID, season.ID)
+				}
+			}
 		}
 	}
 }

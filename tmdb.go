@@ -132,6 +132,11 @@ func (t *TMDB) get(ctx context.Context, path, apiKey string, out any) error {
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {
+		// A *url.Error quotes the whole URL, API key included, and this
+		// error is logged, so only its cause is kept.
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
 		return fmt.Errorf("%w: request failed: %w", errTMDB, err)
 	}
 	defer resp.Body.Close()
@@ -225,19 +230,26 @@ func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*Fet
 
 			mu.Lock()
 			defer mu.Unlock()
-			if err != nil {
-				var apiErr *tmdbError
+			var apiErr *tmdbError
+			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
 				// A season TMDB lists but has no page for yet - one
 				// announced before any episodes exist - is not a failure.
 				// The season is still tracked, just with no episodes.
-				if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
-					if firstErr == nil {
-						firstErr = err
-						// Nothing partial is usable, so stop the rest early.
-						cancel()
-					}
-					return
+				err = nil
+			}
+			// Unless the summary counts episodes: then an empty season is a
+			// fault, and a refresh that believed it would delete every
+			// watched mark in there.
+			if err == nil && episodeCount > 0 && len(season.Episodes) == 0 {
+				err = fmt.Errorf("season %d: %w", number, errSeasonEmpty)
+			}
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+					// Nothing partial is usable, so stop the rest early.
+					cancel()
 				}
+				return
 			}
 			episodes := make([]FetchedEpisode, len(season.Episodes))
 			for j, e := range season.Episodes {
@@ -263,6 +275,10 @@ func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*Fet
 // reads the database, calls TMDB, then writes the database, so its caller
 // needs to know which half of that failed before it picks a message.
 var errTMDB = errors.New("tmdb")
+
+// errSeasonEmpty is TMDB contradicting itself: the show counts episodes for a
+// season whose own page is missing or lists none.
+var errSeasonEmpty = fmt.Errorf("%w: listed with episodes but came back with none", errTMDB)
 
 // tmdbError is a non-2xx answer from TMDB. The status is kept apart from
 // the body so a caller can tell "no such show" from "bad key" by code
@@ -308,6 +324,8 @@ func tmdbMessage(err error) string {
 	}
 
 	switch {
+	case errors.Is(err, errSeasonEmpty):
+		return "TMDB is having trouble right now. Try again in a moment."
 	case errors.Is(err, context.DeadlineExceeded):
 		return "TMDB took too long to answer. Try again in a moment."
 	case errors.Is(err, context.Canceled):

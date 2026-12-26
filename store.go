@@ -98,9 +98,10 @@ func (s *Store) ListShows(ctx context.Context) ([]Show, error) {
 }
 
 // The load* functions are the reads themselves; the Store methods beside
-// them are call sites that pass the pool. A mutation that has to end with a
-// read passes its own transaction instead, so what it returns is the row it
-// just wrote rather than whatever the pool sees a moment later.
+// them are call sites that pass the pool, or for Detail, which is several
+// queries, a transaction. A mutation that has to end with a read passes its
+// own transaction instead, so what it returns is the row it just wrote
+// rather than whatever the pool sees a moment later.
 func loadShows(ctx context.Context, q queryer) ([]Show, error) {
 	rows, err := q.QueryContext(ctx,
 		`SELECT `+showColumns+` FROM shows ORDER BY name COLLATE NOCASE ASC`)
@@ -137,9 +138,20 @@ func loadShow(ctx context.Context, q queryer, showID int64) (Show, error) {
 }
 
 // Detail loads the whole show in two queries - one for seasons, one for
-// every episode under it - and groups them in memory.
+// every episode under it - and groups them in memory. They share a
+// transaction because a refresh committing between them would return
+// episodes of a season the first query never saw.
 func (s *Store) Detail(ctx context.Context, showID int64) (ShowDetail, error) {
-	return loadDetail(ctx, s.db, showID)
+	var detail ShowDetail
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		detail, err = loadDetail(ctx, tx, showID)
+		return err
+	})
+	if err != nil {
+		return ShowDetail{}, err
+	}
+	return detail, nil
 }
 
 func loadDetail(ctx context.Context, q queryer, showID int64) (ShowDetail, error) {
@@ -460,27 +472,27 @@ func placeholders(n int) string {
 
 // ---------- marking watched ----------
 
-// ToggleEpisode flips one episode's watched flag. The mutation, the
-// recompute and the read that describes them all share a transaction, so
-// the counts the recompute reads cannot be stale and the Watch Update
-// describes the rows this call wrote rather than whatever the pool sees a
-// moment later.
-func (s *Store) ToggleEpisode(ctx context.Context, episodeID int64) (WatchUpdate, error) {
+// SetEpisodeWatched sets one episode's watched flag to the value asked for,
+// rather than flipping whatever is stored: the page that asked may be out of
+// date. The mutation, the recompute and the read that describes them all
+// share a transaction, so the counts the recompute reads cannot be stale and
+// the Watch Update describes the rows this call wrote rather than whatever
+// the pool sees a moment later.
+func (s *Store) SetEpisodeWatched(ctx context.Context, episodeID int64, watched bool) (WatchUpdate, error) {
 	var update WatchUpdate
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		// One lookup for all three facts. The episode's season is needed to
+		// One lookup for both facts. The episode's season is needed to
 		// report the change and the season's show to recompute the
 		// category, and `season_id` is a foreign key, so the join can only
 		// drop a row the episode table does not have either.
 		var (
-			watched  bool
 			seasonID int64
 			showID   int64
 		)
 		err := tx.QueryRowContext(ctx,
-			`SELECT e.watched, e.season_id, s.show_id
+			`SELECT e.season_id, s.show_id
 			 FROM episodes e JOIN seasons s ON e.season_id = s.id
-			 WHERE e.id = ?`, episodeID).Scan(&watched, &seasonID, &showID)
+			 WHERE e.id = ?`, episodeID).Scan(&seasonID, &showID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return notFound("episode not found")
 		}
@@ -491,12 +503,15 @@ func (s *Store) ToggleEpisode(ctx context.Context, episodeID int64) (WatchUpdate
 		// Unwatching clears the timestamp: an unwatched episode has no
 		// watch time.
 		var watchedAt any
-		if !watched {
+		if watched {
 			watchedAt = now()
 		}
+		// `AND watched != ?` keeps the original watch time on an episode that
+		// was already marked, the same rule as in MarkSeason.
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE episodes SET watched = ?, watched_at = ? WHERE id = ?`,
-			!watched, watchedAt, episodeID); err != nil {
+			`UPDATE episodes SET watched = ?, watched_at = ?
+			 WHERE id = ? AND watched != ?`,
+			watched, watchedAt, episodeID, watched); err != nil {
 			return err
 		}
 		if err := recomputeCategory(ctx, tx, showID); err != nil {
@@ -601,7 +616,7 @@ func oneSeasonUpdate(ctx context.Context, q queryer, showID, seasonID int64) (Wa
 }
 
 // recomputeCategory recomputes and persists a show's category. Called after
-// toggling an episode and after refreshing metadata, where new episodes may
+// marking episodes and after refreshing metadata, where new episodes may
 // appear.
 //
 // Specials (season 0) are excluded from the counts entirely. TMDB files a

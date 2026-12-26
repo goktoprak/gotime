@@ -14,7 +14,8 @@ import (
 )
 
 // fakeTMDB serves the shape of the real API for one show with `seasons`
-// seasons of two episodes each. failSeason, when not -1, answers failStatus.
+// seasons of two episodes each. failSeason, when not -1, answers failStatus;
+// if that is a 404, the show lists the season with no episodes, as TMDB does.
 func fakeTMDB(t *testing.T, seasons int, failSeason int, failStatus int) (*TMDB, *int32) {
 	t.Helper()
 	var requests int32
@@ -42,8 +43,12 @@ func fakeTMDB(t *testing.T, seasons int, failSeason int, failStatus int) (*TMDB,
 		if r.URL.Path == "/tv/1399" {
 			var list []string
 			for i := range seasons {
+				episodes := 2
+				if i == failSeason && failStatus == http.StatusNotFound {
+					episodes = 0
+				}
 				list = append(list, fmt.Sprintf(
-					`{"season_number":%d,"name":"Season %d","episode_count":2}`, i, i))
+					`{"season_number":%d,"name":"Season %d","episode_count":%d}`, i, i, episodes))
 			}
 			fmt.Fprintf(w, `{"id":1399,"name":"Game of Thrones","overview":"Nine noble families.",
 				"poster_path":"/poster.jpg","backdrop_path":null,"status":"Ended","seasons":[%s]}`,
@@ -200,6 +205,62 @@ func TestTMDBErrorsBecomeSentences(t *testing.T) {
 				if strings.Contains(got, leak) {
 					t.Errorf("message %q leaks %q", got, leak)
 				}
+			}
+		})
+	}
+}
+
+// TestAFailedRequestKeepsTheKeyOutOfTheLog goes through the real client,
+// whose own errors quote the URL and the key in it. The cause must survive:
+// the log needs it, and tmdbMessage picks its sentence by it.
+func TestAFailedRequestKeepsTheKeyOutOfTheLog(t *testing.T) {
+	cases := []struct {
+		name    string
+		closed  bool
+		timeout time.Duration
+		cancel  bool
+		cause   string
+		want    string
+	}{
+		{name: "unreachable", closed: true, cause: "dial tcp",
+			want: "Could not reach TMDB. Check the connection and try again."},
+		{name: "timed out", timeout: 50 * time.Millisecond, cause: "Client.Timeout exceeded",
+			want: "TMDB took too long to answer. Try again in a moment."},
+		{name: "cancelled", cancel: true, cause: "context canceled",
+			want: "The request was cancelled before TMDB answered."},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if c.cancel {
+					cancel()
+				}
+				// Never answer, but return once the client hangs up, or
+				// closing the server would wait for this forever.
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			if c.closed {
+				server.Close()
+			}
+			client := server.Client()
+			client.Timeout = c.timeout
+
+			err := newTMDB(client, server.URL).ValidateKey(ctx, "secret-key")
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if strings.Contains(err.Error(), "secret-key") {
+				t.Errorf("error %q leaks the API key", err)
+			}
+			if !strings.Contains(err.Error(), c.cause) {
+				t.Errorf("error = %q, want it to mention %q", err, c.cause)
+			}
+			if got := tmdbMessage(err); got != c.want {
+				t.Errorf("tmdbMessage() = %q, want %q", got, c.want)
 			}
 		})
 	}

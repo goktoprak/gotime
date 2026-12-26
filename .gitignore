@@ -1,6 +1,6 @@
-gotime.db
-gotime.db-shm
-gotime.db-wal
+*.db
+*.db-shm
+*.db-wal
 gotime
 
 .DS_Store

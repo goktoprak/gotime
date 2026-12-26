@@ -76,7 +76,7 @@ func TestDeriveCategory(t *testing.T) {
 func TestCategoriesKeepTheirStoredSpelling(t *testing.T) {
 	want := []string{"watching", "ongoing", "watchlist", "finished"}
 	for i, category := range AllCategories {
-		if category.String() != want[i] {
+		if string(category) != want[i] {
 			t.Errorf("tab %d is %q, want %q", i, category, want[i])
 		}
 	}
@@ -84,7 +84,7 @@ func TestCategoriesKeepTheirStoredSpelling(t *testing.T) {
 
 func TestEveryCategoryRoundTripsThroughItsStoredForm(t *testing.T) {
 	for _, category := range AllCategories {
-		got, ok := ParseCategory(category.String())
+		got, ok := ParseCategory(string(category))
 		if !ok || got != category {
 			t.Errorf("parse(%q) = %q, %v", category, got, ok)
 		}

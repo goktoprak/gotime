@@ -199,28 +199,6 @@ main {
 }
 
 /* ---------- Category grids ---------- */
-.category-section {
-    margin-bottom: 36px;
-}
-
-.category-section h2 {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 15px;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    color: var(--text-dim);
-    margin-bottom: 14px;
-}
-
-.category-section h2 .count {
-    background: var(--bg-card);
-    border-radius: var(--radius-pill);
-    padding: 2px 9px;
-    font-size: 12px;
-}
-
 .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));

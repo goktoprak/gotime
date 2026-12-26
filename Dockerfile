@@ -16,5 +16,10 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /gotime /gotime
 VOLUME /data
 ENV GOTIME_DB=/data/gotime.db
+# A scratch image has no /tmp, and the backup download needs a temp folder.
+ENV TMPDIR=/data
+# The default, 127.0.0.1, can't be reached from outside the container, not
+# even by the proxy.
+ENV GOTIME_BIND=0.0.0.0:3000
 EXPOSE 3000
 ENTRYPOINT ["/gotime"]

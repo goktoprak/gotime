@@ -3,8 +3,9 @@
 // lives in one SQLite file.
 //
 // Everything is server-rendered HTML. The only client-side code is htmx,
-// served from this binary, and it is used for exactly one thing: ticking
-// episodes off without reloading the page.
+// served from this binary, and a short script in show.html. htmx is used for
+// exactly one thing: ticking episodes off without reloading the page. The
+// script tells the user when that fails.
 package main
 
 import (
@@ -32,7 +33,7 @@ func main() {
 // clean WAL. Only the exit code is main's job.
 func run() error {
 	dbPath := flag.String("db", env("GOTIME_DB", "gotime.db"), "path to the SQLite database")
-	bind := flag.String("bind", env("GOTIME_BIND", "0.0.0.0:3000"), "address to listen on")
+	bind := flag.String("bind", env("GOTIME_BIND", "127.0.0.1:3000"), "address to listen on")
 	flag.Parse()
 
 	db, err := openDB(*dbPath)
@@ -104,7 +105,9 @@ func routes(app *App) http.Handler {
 	mux.HandleFunc("POST /shows/{id}/delete", app.deleteShow)
 	mux.HandleFunc("POST /shows/{id}/mark-watched", app.markShow)
 	mux.HandleFunc("POST /seasons/{id}/mark-watched", app.markSeason)
-	mux.HandleFunc("POST /episodes/{id}/toggle", app.toggleEpisode)
+	// Sets rather than toggles; the path is kept for tabs left open across
+	// an upgrade.
+	mux.HandleFunc("POST /episodes/{id}/toggle", app.setEpisodeWatched)
 
 	// The stylesheet and htmx are compiled into the binary, so a build is
 	// one file with no directory to deploy beside it.
@@ -114,7 +117,10 @@ func routes(app *App) http.Handler {
 	// this is the catch-all rather than a second route to the dashboard.
 	mux.HandleFunc("GET /", app.notFoundPage)
 
-	return mux
+	// There is no login or token to stop another site's page from submitting
+	// a form here, so go by what the browser says about where a request came
+	// from. Only GET, HEAD and OPTIONS are let through from anywhere.
+	return http.NewCrossOriginProtection().Handler(mux)
 }
 
 // cacheStatic lets the browser hold onto the stylesheet and htmx for an
