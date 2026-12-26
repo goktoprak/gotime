@@ -15,13 +15,14 @@ go run .
 
 Then open http://localhost:3000.
 
-The database is created at `./gotime.db` on first run. Two flags, both
+The database is created at `./gotime.db` on first run. Three flags, all
 with environment-variable equivalents:
 
 | Flag    | Environment   | Default          |                                                            |
 | ------- | ------------- | ---------------- | ---------------------------------------------------------- |
 | `-db`   | `GOTIME_DB`   | `gotime.db`      | path to the SQLite database                                |
 | `-bind` | `GOTIME_BIND` | `127.0.0.1:3000` | address to listen on; the Docker image sets `0.0.0.0:3000` |
+| `-host` | `GOTIME_HOST` | none             | domain names to answer to, separated by commas             |
 
 GoTime has no login. Anyone who can reach it can change or delete shows and
 download the backup, which includes your TMDB key. That is why the default
@@ -32,6 +33,11 @@ your network, or to a proxy on another machine or in a container, set
 ```bash
 go run . -db /var/lib/gotime/gotime.db -bind 0.0.0.0:3000
 ```
+
+If you open GoTime by a name, such as `tv.example.com` or `nas.local`, set
+`-host` to that name. Without it every page answers with a 403. `localhost`
+and plain IP addresses always work. This stops another website from pointing
+its own name at your GoTime and reading or changing it through your browser.
 
 To build a single binary instead — the stylesheet, htmx and every template
 are compiled into it, so there is nothing to deploy beside it:
@@ -51,20 +57,22 @@ GOOS=linux GOARCH=arm64 go build -o gotime-pi .
 
 The server speaks plain HTTP and terminates nothing — TLS belongs to the
 proxy in front of it. It reads no `X-Forwarded-*` headers and builds no
-absolute URLs, so there is nothing to configure on this side beyond a `-bind`
-address the proxy can reach; every redirect it issues is a bare path.
+absolute URLs, so there are two things to configure on this side: a `-bind`
+address the proxy can reach, and `-host`, the domain name you open in the
+browser. Every redirect it issues is a bare path.
 
 `docker-compose.yml` assumes that shape: it joins an existing `proxy` network
 and publishes no port, so Nginx Proxy Manager forwards to `gotime:3000` over
 the docker network. Other containers on that network can reach it too.
-Rename the network to match yours, and uncomment the `ports:` block if you
-also want to reach it directly from the host.
+Rename the network to match yours, set `GOTIME_HOST` to your domain name, and
+uncomment the `ports:` block if you also want to reach it directly from the
+host.
 
-If you open the proxy over plain HTTP, it has to pass on the `Host` header the
-browser sent, port included, as current versions of Nginx Proxy Manager do by
-default. GoTime compares that header with the browser's `Origin` to refuse
-forms sent by other sites, so a proxy that rewrites it makes every action fail
-with a 403.
+The proxy has to pass on the `Host` header the browser sent, as current
+versions of Nginx Proxy Manager do by default. GoTime checks it against
+`-host`. If you open the proxy over plain HTTP, the port has to be included
+too: GoTime then compares the header with the browser's `Origin` to refuse
+forms sent by other sites, and a mismatch makes every action fail with a 403.
 
 GoTime has no login, so the password is the proxy's job. Set one up before
 the app is reachable from the internet (in Nginx Proxy Manager, that is an
@@ -112,6 +120,11 @@ seasons, and all episodes.
   show is still airing/in production/planned
 - **Finished** — every currently-known episode watched, and TMDB reports the
   show has ended or been canceled
+
+**Mark season watched** and **Mark All Watched** skip episodes whose air date
+is still to come, so a show in the middle of a season stays in `Watching`. An
+episode with no air date is marked like the rest. You can still tick any
+single episode yourself.
 
 If a show is `Ongoing` or `Finished` and you hit **Refresh Metadata** and
 TMDB has added episodes since you last checked, it drops back to `Watching`
@@ -196,8 +209,9 @@ have to cross a wire, so they're just Go structs.
 where a full page reload would be intolerable, so the three mark-watched
 actions answer with the fragments they changed — every season they touched,
 each one's progress line and episode list, plus the show's category badge —
-marked `hx-swap-oob`. The season is the unit even for a single tick, which
-is why one code path serves all three. Everything else (refresh, delete, add,
+marked `hx-swap-oob`. A single tick leaves the episode list out: the browser
+already shows that box correctly, and replacing it would lose a quick second
+click and the keyboard focus. Everything else (refresh, delete, add,
 settings) is a plain form. With JavaScript switched off, the two mark-watched
 buttons fall back to a redirect and a full re-render, which lands on the same
 state. The checkbox for a single episode needs JavaScript: without it, ticking

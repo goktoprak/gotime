@@ -299,8 +299,8 @@ func TestTheDashboardTabRemembersItselfAndCounts(t *testing.T) {
 	}
 }
 
-// The three htmx actions answer with out-of-band fragments, so one click
-// updates the row, the season's progress line and the category badge.
+// A tick answers with out-of-band fragments, so one click updates the
+// season's progress line and the category badge.
 func TestTickingAnEpisodeAnswersWithSwappableFragments(t *testing.T) {
 	app, handler := testApp(t)
 	show := seedFullShow(t, app)
@@ -314,28 +314,24 @@ func TestTickingAnEpisodeAnswersWithSwappableFragments(t *testing.T) {
 	body := post(t, handler, "/episodes/"+itoa(episode.ID)+"/toggle", true, ticked).Body.String()
 
 	for _, want := range []string{
-		`id="episodes-` + itoa(season.ID) + `"`,
 		`id="season-progress-` + itoa(season.ID) + `"`,
 		`id="category-badge"`,
-		`id="episode-` + itoa(episode.ID) + `"`,
 		`hx-swap-oob="true"`,
 		"1 / 2 watched",
 		"Watching", // the category badge, recomputed
-		"checked",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("response does not contain %q\n%s", want, body)
 		}
 	}
 
-	// The row arrives inside its season's list rather than as a swap of its
-	// own - the season is the unit. Both at once would be two fragments
-	// claiming the same id in one response.
-	if strings.Contains(body, `id="episode-`+itoa(episode.ID)+`" hx-swap-oob`) {
-		t.Error("the episode row should not be swapped out-of-band on its own")
+	// Regression: swapping the list replaced the box that was just clicked,
+	// which lost a quick second click on it and the keyboard focus.
+	if strings.Contains(body, `type="checkbox"`) {
+		t.Error("a tick should not replace any checkbox")
 	}
 	// The other season was not touched, so it is not in the answer.
-	if other := detail.Seasons[1]; strings.Contains(body, `id="episodes-`+itoa(other.ID)+`"`) {
+	if other := detail.Seasons[1]; strings.Contains(body, `id="season-progress-`+itoa(other.ID)+`"`) {
 		t.Error("a season the tick did not touch was swapped")
 	}
 }
@@ -359,7 +355,7 @@ func TestTickingAnEpisodeOnTwoDevicesLeavesItWatched(t *testing.T) {
 	// Without its name the checkbox sends nothing, and every tick would
 	// arrive as "unwatched".
 	page := get(t, handler, "/show/"+itoa(show.ID)).Body.String()
-	if !strings.Contains(page, `<input type="checkbox" name="watched"`) {
+	if !strings.Contains(page, `name="watched"`) {
 		t.Error("the checkbox does not send its value")
 	}
 
@@ -870,6 +866,36 @@ func TestAnotherSiteCannotSubmitAForm(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("a link from another site: status = %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
+// Regression: a site that points its own domain name at this app looks like
+// the app itself to the browser, and could download the backup.
+func TestOnlyKnownHostNamesAreAnswered(t *testing.T) {
+	_, handler := testApp(t)
+	for _, c := range []struct {
+		allowed string
+		host    string
+		status  int
+	}{
+		{"", "localhost:3000", http.StatusOK},
+		{"", "127.0.0.1:3000", http.StatusOK},
+		{"", "192.168.1.20:3000", http.StatusOK},
+		{"", "[::1]:3000", http.StatusOK},
+		{"", "evil.example:3000", http.StatusForbidden},
+		{"", "localhost.evil.example", http.StatusForbidden},
+		{"", "127.0.0.1.evil.example", http.StatusForbidden},
+		{"tv.example.com, NAS.local", "tv.example.com", http.StatusOK},
+		{"tv.example.com, NAS.local", "nas.local:3000", http.StatusOK},
+		{"tv.example.com, NAS.local", "evil.example", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/export", nil)
+		req.Host = c.host
+		rec := httptest.NewRecorder()
+		checkHost(c.allowed, handler).ServeHTTP(rec, req)
+		if rec.Code != c.status {
+			t.Errorf("host %q with %q allowed: status = %d, want %d", c.host, c.allowed, rec.Code, c.status)
+		}
 	}
 }
 

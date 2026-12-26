@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -103,13 +104,19 @@ func watchedAtOf(t *testing.T, s *Store, episodeID int64) string {
 
 func episodeIDs(t *testing.T, s *Store, seasonID int64) []int64 {
 	t.Helper()
-	season, err := loadSeasonDetail(ctx(), s.db, seasonID)
+	rows, err := s.db.Query(
+		`SELECT id FROM episodes WHERE season_id = ? ORDER BY tmdb_episode_number`, seasonID)
 	if err != nil {
 		t.Fatalf("reading season: %v", err)
 	}
+	defer rows.Close()
 	var ids []int64
-	for _, e := range season.Episodes {
-		ids = append(ids, e.ID)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("reading episode id: %v", err)
+		}
+		ids = append(ids, id)
 	}
 	return ids
 }
@@ -412,7 +419,7 @@ func TestUnwatchingAnUnwatchedEpisodeChangesNothing(t *testing.T) {
 func TestWatchingAnUnknownEpisodeIsNotFound(t *testing.T) {
 	s := testStore(t)
 	_, err := s.SetEpisodeWatched(ctx(), 999, true)
-	if !isNotFound(err) {
+	if !errors.Is(err, errNotFound) {
 		t.Errorf("err = %v, want not found", err)
 	}
 }
@@ -478,11 +485,14 @@ func TestMarkingASeasonLeavesOtherSeasonsAlone(t *testing.T) {
 		t.Fatalf("marking season: %v", err)
 	}
 
-	detail, err := loadSeasonDetail(ctx(), s.db, second)
+	detail, err := s.Detail(ctx(), showID)
 	if err != nil {
-		t.Fatalf("reading second season: %v", err)
+		t.Fatalf("reading the show: %v", err)
 	}
-	if watched := detail.WatchedCount(); watched != 0 {
+	if detail.Seasons[1].ID != second {
+		t.Fatalf("season 2 has id %d, want %d", detail.Seasons[1].ID, second)
+	}
+	if watched := detail.Seasons[1].WatchedCount(); watched != 0 {
 		t.Errorf("second season has %d watched episodes, want 0", watched)
 	}
 	// Season 2 is still unwatched, so the show is only part-way through.
@@ -491,22 +501,55 @@ func TestMarkingASeasonLeavesOtherSeasonsAlone(t *testing.T) {
 	}
 }
 
+// Regression: marking a season half-way through its run also marked the
+// episodes still to come, which then never showed up as unwatched.
+func TestMarkingSkipsEpisodesThatHaveNotAired(t *testing.T) {
+	for name, mark := range map[string]func(s *Store, showID, seasonID int64) (WatchUpdate, error){
+		"season": func(s *Store, _, seasonID int64) (WatchUpdate, error) { return s.MarkSeason(ctx(), seasonID) },
+		"show":   func(s *Store, showID, _ int64) (WatchUpdate, error) { return s.MarkShow(ctx(), showID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			showID := seedShow(t, s, "Returning Series", Watchlist)
+			seasonID := addSeason(t, s, showID, 1, 4)
+			if _, err := s.db.Exec(`UPDATE episodes SET air_date = CASE tmdb_episode_number
+				WHEN 1 THEN '2024-01-01' WHEN 2 THEN date('now') WHEN 3 THEN date('now', '+1 day') END`); err != nil {
+				t.Fatalf("setting air dates: %v", err)
+			}
+
+			update, err := mark(s, showID, seasonID)
+			if err != nil {
+				t.Fatalf("marking: %v", err)
+			}
+			// Aired long ago, airs today, airs tomorrow, no date known.
+			for i, want := range []bool{true, true, false, true} {
+				if got := update.Seasons[0].Episodes[i].Watched; got != want {
+					t.Errorf("episode %d watched = %v, want %v", i+1, got, want)
+				}
+			}
+			if update.Show.Category != Watching {
+				t.Errorf("category = %q, want %q", update.Show.Category, Watching)
+			}
+		})
+	}
+}
+
 func TestMarkingAnUnknownSeasonIsNotFound(t *testing.T) {
 	s := testStore(t)
 	_, err := s.MarkSeason(ctx(), 999)
-	if !isNotFound(err) {
+	if !errors.Is(err, errNotFound) {
 		t.Errorf("err = %v, want not found", err)
 	}
 }
 
 // The third of the trio. MarkShow's check is the one with nothing under it
 // to catch the counts, so without it an unknown id falls through to the
-// recompute and surfaces as a raw sql.ErrNoRows - which isNotFound does not
-// match, and the handler renders as a 500 rather than a 404.
+// recompute and surfaces as a raw sql.ErrNoRows - which is not
+// errNotFound, and the handler renders as a 500 rather than a 404.
 func TestMarkingAnUnknownShowIsNotFound(t *testing.T) {
 	s := testStore(t)
 	_, err := s.MarkShow(ctx(), 999)
-	if !isNotFound(err) {
+	if !errors.Is(err, errNotFound) {
 		t.Errorf("err = %v, want not found", err)
 	}
 }
@@ -701,7 +744,7 @@ func TestDetailOfAShowWithNoSeasonsIsEmptyNotAnError(t *testing.T) {
 func TestDetailOfAnUnknownShowIsNotFound(t *testing.T) {
 	s := testStore(t)
 	_, err := s.Detail(ctx(), 999)
-	if !isNotFound(err) {
+	if !errors.Is(err, errNotFound) {
 		t.Errorf("err = %v, want not found", err)
 	}
 }

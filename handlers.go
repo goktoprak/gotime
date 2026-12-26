@@ -177,7 +177,7 @@ func (a *App) addShow(w http.ResponseWriter, r *http.Request) {
 	show, err := a.store.InsertShow(r.Context(), fetched)
 	if err != nil {
 		// Someone else added it while the fetch above was in flight.
-		if isAlreadyTracked(err) {
+		if errors.Is(err, errAlreadyTracked) {
 			a.addFailed(w, http.StatusConflict, raw, alreadyTrackedMsg)
 			return
 		}
@@ -300,7 +300,7 @@ func (a *App) refreshShow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := a.refreshOne(r.Context(), showID, apiKey); err != nil {
-		if isNotFound(err) {
+		if errors.Is(err, errNotFound) {
 			a.storeError(w, r, err)
 			return
 		}
@@ -426,18 +426,21 @@ func (a *App) deleteShow(w http.ResponseWriter, r *http.Request) {
 
 // ---------- marking watched ----------
 //
-// The three actions htmx drives. Each answers with the seasons its change
-// touched, marked for out-of-band swaps, so the open season panels and the
-// scroll position survive a click. A POST without htmx's header gets a
+// The three actions htmx drives. Each answers with what its change touched,
+// marked for out-of-band swaps, so the open season panels and the scroll
+// position survive a click. A POST without htmx's header gets a
 // redirect and a full re-render instead, which lands on exactly the same
 // state. With JavaScript off, only the season and show buttons send one: an
 // episode's checkbox is not in a form.
 
 // watchAction is all three: extract the id, mutate, and answer with what
 // the mutation says it touched. The store decides how much that is - one
-// season for an episode or a season mark, every season for a show mark - so
-// there is nothing here to vary per action.
-func (a *App) watchAction(w http.ResponseWriter, r *http.Request,
+// season for an episode or a season mark, every season for a show mark.
+//
+// swapLists is false for a single tick. The browser already shows that box
+// as it should be, and replacing the list would replace the box in use: a
+// second click on it is lost, and so is the keyboard focus.
+func (a *App) watchAction(w http.ResponseWriter, r *http.Request, swapLists bool,
 	mutate func(context.Context, int64) (WatchUpdate, error)) {
 
 	id, ok := pathID(w, r, "id")
@@ -462,10 +465,11 @@ func (a *App) watchAction(w http.ResponseWriter, r *http.Request,
 	// Progress line and episode list per touched season: the list carries
 	// the checkboxes, the line the "3 / 10 watched" above them.
 	for _, season := range update.Seasons {
-		parts = append(parts,
-			fragment{"season-progress", seasonFragment{SeasonDetail: season, OOB: true}},
-			fragment{"episode-list", seasonFragment{SeasonDetail: season, OOB: true}},
-		)
+		data := seasonFragment{SeasonDetail: season, OOB: true}
+		parts = append(parts, fragment{"season-progress", data})
+		if swapLists {
+			parts = append(parts, fragment{"episode-list", data})
+		}
 	}
 	renderFragments(w, parts...)
 }
@@ -474,17 +478,17 @@ func (a *App) watchAction(w http.ResponseWriter, r *http.Request,
 // checkbox's value only while it is ticked, so no value means unwatched.
 func (a *App) setEpisodeWatched(w http.ResponseWriter, r *http.Request) {
 	watched := r.FormValue("watched") != ""
-	a.watchAction(w, r, func(ctx context.Context, episodeID int64) (WatchUpdate, error) {
+	a.watchAction(w, r, false, func(ctx context.Context, episodeID int64) (WatchUpdate, error) {
 		return a.store.SetEpisodeWatched(ctx, episodeID, watched)
 	})
 }
 
 func (a *App) markSeason(w http.ResponseWriter, r *http.Request) {
-	a.watchAction(w, r, a.store.MarkSeason)
+	a.watchAction(w, r, true, a.store.MarkSeason)
 }
 
 func (a *App) markShow(w http.ResponseWriter, r *http.Request) {
-	a.watchAction(w, r, a.store.MarkShow)
+	a.watchAction(w, r, true, a.store.MarkShow)
 }
 
 // ---------- failure paths ----------
@@ -494,7 +498,7 @@ func (a *App) markShow(w http.ResponseWriter, r *http.Request) {
 // both restores the truth and picks up the flash message. A plain form
 // submission gets the error page itself.
 func (a *App) actionError(w http.ResponseWriter, r *http.Request, err error) {
-	if isNotFound(err) || !isHTMX(r) {
+	if errors.Is(err, errNotFound) || !isHTMX(r) {
 		a.storeError(w, r, err)
 		return
 	}
@@ -507,11 +511,9 @@ func (a *App) actionError(w http.ResponseWriter, r *http.Request, err error) {
 // storeError renders a store failure: a missing row as the 404 page,
 // anything else as a server error.
 func (a *App) storeError(w http.ResponseWriter, r *http.Request, err error) {
-	if isNotFound(err) {
-		var e notFoundError
-		errors.As(err, &e)
+	if errors.Is(err, errNotFound) {
 		if isHTMX(r) {
-			http.Error(w, e.what, http.StatusNotFound)
+			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
 		render(w, http.StatusNotFound, "not_found.html", nil)

@@ -100,7 +100,7 @@ type fragment struct {
 //
 // Each wrapper carries the same value the page renders plus an OOB flag.
 // htmx swaps an element carrying `hx-swap-oob` wherever its id already
-// exists on the page, which is how one click updates a season's episode
+// exists on the page, which is how marking a season updates its episode
 // list, its progress line and the show's category badge at once.
 
 type seasonFragment struct {

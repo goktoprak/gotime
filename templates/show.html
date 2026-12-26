@@ -93,10 +93,9 @@ when the request behind it fails. */}}
 <script>
     let warning;
     document.addEventListener("htmx:sendError", (event) => {
-        // defaultChecked is what the server last rendered. On the two forms
-        // this does nothing.
+        // Undo the click. On the two forms this does nothing.
         const box = event.detail.elt;
-        box.checked = box.defaultChecked;
+        box.checked = !box.checked;
         // Delayed, so that requests failing together share one message.
         clearTimeout(warning);
         warning = setTimeout(

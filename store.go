@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -18,30 +19,13 @@ type Store struct {
 
 func NewStore(db *sql.DB) *Store { return &Store{db: db} }
 
-// notFoundError is a missing row, in the store's own terms. The HTTP layer
-// turns it into a 404 without matching on message text.
-type notFoundError struct{ what string }
+// errNotFound is a missing row. The HTTP layer turns it into a 404.
+var errNotFound = errors.New("not found")
 
-func (e notFoundError) Error() string { return e.what }
-
-func notFound(what string) error { return notFoundError{what} }
-
-func isNotFound(err error) bool {
-	var e notFoundError
-	return errors.As(err, &e)
-}
-
-// alreadyTrackedError is a second add of a show that is already tracked.
-// InsertShow raises it from inside its own transaction, which is the only
+// errAlreadyTracked is a second add of a show that is already tracked.
+// InsertShow returns it from inside its own transaction, which is the only
 // place the answer cannot go stale before the insert lands.
-type alreadyTrackedError struct{}
-
-func (alreadyTrackedError) Error() string { return "show already tracked" }
-
-func isAlreadyTracked(err error) bool {
-	var e alreadyTrackedError
-	return errors.As(err, &e)
-}
+var errAlreadyTracked = errors.New("show already tracked")
 
 const showColumns = `id, tmdb_id, name, overview, poster_path, backdrop_path,
 	tmdb_status, category, added_at, last_refreshed_at`
@@ -132,7 +116,7 @@ func loadShow(ctx context.Context, q queryer, showID int64) (Show, error) {
 		`SELECT `+showColumns+` FROM shows WHERE id = ?`, showID)
 	show, err := scanShow(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Show{}, notFound("show not found")
+		return Show{}, errNotFound
 	}
 	return show, err
 }
@@ -214,44 +198,6 @@ func loadDetail(ctx context.Context, q queryer, showID int64) (ShowDetail, error
 	return detail, episodeRows.Err()
 }
 
-// loadSeasonDetail loads one season with its episodes. It has no Store
-// method beside it: the only caller is a watch mutation building its
-// answer, and it reads through that mutation's own transaction.
-func loadSeasonDetail(ctx context.Context, q queryer, seasonID int64) (SeasonDetail, error) {
-	var (
-		season SeasonDetail
-		name   sql.NullString
-	)
-	err := q.QueryRowContext(ctx,
-		`SELECT id, show_id, tmdb_season_number, name, episode_count
-		 FROM seasons WHERE id = ?`, seasonID).
-		Scan(&season.ID, &season.ShowID, &season.SeasonNumber, &name, &season.EpisodeCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return SeasonDetail{}, notFound("season not found")
-	}
-	if err != nil {
-		return SeasonDetail{}, err
-	}
-	season.Name = name.String
-
-	rows, err := q.QueryContext(ctx,
-		`SELECT id, season_id, tmdb_episode_number, name, air_date, watched, watched_at
-		 FROM episodes WHERE season_id = ? ORDER BY tmdb_episode_number ASC`, seasonID)
-	if err != nil {
-		return SeasonDetail{}, err
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		episode, err := scanEpisode(rows)
-		if err != nil {
-			return SeasonDetail{}, err
-		}
-		season.Episodes = append(season.Episodes, episode)
-	}
-	return season, rows.Err()
-}
-
 func (s *Store) IsTracked(ctx context.Context, tmdbID int64) (bool, error) {
 	var id int64
 	err := s.db.QueryRowContext(ctx, `SELECT id FROM shows WHERE tmdb_id = ?`, tmdbID).Scan(&id)
@@ -290,7 +236,7 @@ func (s *Store) InsertShow(ctx context.Context, fetched *FetchedShow) (Show, err
 		err := tx.QueryRowContext(ctx,
 			`SELECT id FROM shows WHERE tmdb_id = ?`, fetched.TMDBID).Scan(&existing)
 		if err == nil {
-			return alreadyTrackedError{}
+			return errAlreadyTracked
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -494,7 +440,7 @@ func (s *Store) SetEpisodeWatched(ctx context.Context, episodeID int64, watched 
 			 FROM episodes e JOIN seasons s ON e.season_id = s.id
 			 WHERE e.id = ?`, episodeID).Scan(&seasonID, &showID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return notFound("episode not found")
+			return errNotFound
 		}
 		if err != nil {
 			return err
@@ -526,7 +472,11 @@ func (s *Store) SetEpisodeWatched(ctx context.Context, episodeID int64, watched 
 	return update, nil
 }
 
-// MarkSeason marks every episode of one season watched.
+// aired is the SQL condition for an episode that can have been watched. One
+// with no date counts as aired: TMDB has old episodes without one.
+const aired = `(air_date IS NULL OR air_date <= date('now'))`
+
+// MarkSeason marks every aired episode of one season watched.
 func (s *Store) MarkSeason(ctx context.Context, seasonID int64) (WatchUpdate, error) {
 	var update WatchUpdate
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -538,7 +488,7 @@ func (s *Store) MarkSeason(ctx context.Context, seasonID int64) (WatchUpdate, er
 		err := tx.QueryRowContext(ctx,
 			`SELECT show_id FROM seasons WHERE id = ?`, seasonID).Scan(&showID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return notFound("season not found")
+			return errNotFound
 		}
 		if err != nil {
 			return err
@@ -548,7 +498,7 @@ func (s *Store) MarkSeason(ctx context.Context, seasonID int64) (WatchUpdate, er
 		// were already marked: re-marking a season must not rewrite history.
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE episodes SET watched = 1, watched_at = ?
-			 WHERE season_id = ? AND watched = 0`, now(), seasonID); err != nil {
+			 WHERE season_id = ? AND watched = 0 AND `+aired, now(), seasonID); err != nil {
 			return err
 		}
 		if err := recomputeCategory(ctx, tx, showID); err != nil {
@@ -563,8 +513,8 @@ func (s *Store) MarkSeason(ctx context.Context, seasonID int64) (WatchUpdate, er
 	return update, nil
 }
 
-// MarkShow marks every episode of every season watched, specials included -
-// the user asked for all of them.
+// MarkShow marks every aired episode of every season watched, specials
+// included - the user asked for all of them.
 func (s *Store) MarkShow(ctx context.Context, showID int64) (WatchUpdate, error) {
 	var update WatchUpdate
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -578,7 +528,7 @@ func (s *Store) MarkShow(ctx context.Context, showID int64) (WatchUpdate, error)
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE episodes SET watched = 1, watched_at = ?
 			 WHERE season_id IN (SELECT id FROM seasons WHERE show_id = ?)
-			   AND watched = 0`, now(), showID); err != nil {
+			   AND watched = 0 AND `+aired, now(), showID); err != nil {
 			return err
 		}
 		if err := recomputeCategory(ctx, tx, showID); err != nil {
@@ -604,15 +554,12 @@ func (s *Store) MarkShow(ctx context.Context, showID int64) (WatchUpdate, error)
 // oneSeasonUpdate is the answer for a mutation that touched a single
 // season, which is two of the three. Runs on the mutation's transaction.
 func oneSeasonUpdate(ctx context.Context, q queryer, showID, seasonID int64) (WatchUpdate, error) {
-	show, err := loadShow(ctx, q, showID)
+	detail, err := loadDetail(ctx, q, showID)
 	if err != nil {
 		return WatchUpdate{}, err
 	}
-	season, err := loadSeasonDetail(ctx, q, seasonID)
-	if err != nil {
-		return WatchUpdate{}, err
-	}
-	return WatchUpdate{Show: show, Seasons: []SeasonDetail{season}}, nil
+	seasons := slices.DeleteFunc(detail.Seasons, func(season SeasonDetail) bool { return season.ID != seasonID })
+	return WatchUpdate{Show: detail.Show, Seasons: seasons}, nil
 }
 
 // recomputeCategory recomputes and persists a show's category. Called after

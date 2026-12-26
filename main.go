@@ -14,9 +14,13 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -34,6 +38,7 @@ func main() {
 func run() error {
 	dbPath := flag.String("db", env("GOTIME_DB", "gotime.db"), "path to the SQLite database")
 	bind := flag.String("bind", env("GOTIME_BIND", "127.0.0.1:3000"), "address to listen on")
+	hosts := flag.String("host", env("GOTIME_HOST", ""), "comma-separated domain names to answer to, besides localhost and IP addresses")
 	flag.Parse()
 
 	db, err := openDB(*dbPath)
@@ -46,7 +51,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:    *bind,
-		Handler: logRequests(routes(app)),
+		Handler: logRequests(checkHost(*hosts, routes(app))),
 		// Only the header timeout is set. A refresh of every tracked show
 		// is one long request by design, so capping the write side would
 		// cut it off part-way.
@@ -120,7 +125,26 @@ func routes(app *App) http.Handler {
 	// There is no login or token to stop another site's page from submitting
 	// a form here, so go by what the browser says about where a request came
 	// from. Only GET, HEAD and OPTIONS are let through from anywhere.
+	// checkHost, in run, covers what this cannot see.
 	return http.NewCrossOriginProtection().Handler(mux)
+}
+
+// checkHost refuses requests made to a domain name that is not in allowed, a
+// comma-separated list. Another site can point its own name at this address
+// (DNS rebinding), and to the browser its page and this app are then the same
+// site, which the cross-origin check above lets through. That takes a name, so
+// localhost and plain IP addresses are always fine.
+func checkHost(allowed string, next http.Handler) http.Handler {
+	names := strings.Split(strings.ToLower(strings.ReplaceAll(allowed, " ", "")), ",")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := strings.ToLower((&url.URL{Host: r.Host}).Hostname())
+		if host != "localhost" && net.ParseIP(host) == nil && !slices.Contains(names, host) {
+			http.Error(w, fmt.Sprintf("GoTime does not answer to the name %q. If it is yours, add it to GOTIME_HOST.", host),
+				http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // cacheStatic lets the browser hold onto the stylesheet and htmx for an

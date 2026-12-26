@@ -3,6 +3,9 @@ services:
     build: .
     volumes:
       - gotime_data:/data
+    environment:
+      # The domain name you open in the browser. Any other name gets a 403.
+      GOTIME_HOST: gotime.example.com
     restart: unless-stopped
     networks:
       - proxy
