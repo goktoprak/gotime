@@ -38,6 +38,8 @@ If you open GoTime by a name, such as `tv.example.com` or `nas.local`, set
 `-host` to that name. Without it every page answers with a 403. `localhost`
 and plain IP addresses always work. This stops another website from pointing
 its own name at your GoTime and reading or changing it through your browser.
+For the same reason GoTime refuses to load inside a frame, so a home dashboard
+can link to it but not embed it.
 
 To build a single binary instead — the stylesheet, htmx and every template
 are compiled into it, so there is nothing to deploy beside it:
@@ -80,12 +82,13 @@ Access List), or anyone who finds the address can delete shows and download
 the backup with your TMDB key in it.
 
 One request is long: **Refresh All** re-reads every tracked show from TMDB in
-a single POST. That is roughly 32 seconds for 261 shows — the client holds
-the connection open throughout, so it has to fit inside the proxy's read
-timeout (Nginx Proxy Manager's default is 90 seconds). If your library is
-large enough to approach that, raise `proxy_read_timeout` in the proxy host's
-Advanced tab. The rate the app fetches at is deliberate and explained in
-[tmdb.go](tmdb.go); refreshing faster would mean TMDB refusing requests.
+a single POST. Most shows take two requests and GoTime sends at most 40 a
+second, so 261 shows take at least 13 seconds — the client holds the
+connection open throughout, so it has to fit inside the proxy's read timeout
+(Nginx Proxy Manager's default is 90 seconds). If your library is large enough
+to approach that, raise `proxy_read_timeout` in the proxy host's Advanced tab.
+The rate the app fetches at is deliberate and explained in [tmdb.go](tmdb.go);
+refreshing faster would mean TMDB refusing requests.
 
 ```bash
 docker compose up -d
@@ -121,24 +124,24 @@ seasons, and all episodes.
 - **Finished** — every currently-known episode watched, and TMDB reports the
   show has ended or been canceled
 
-**Mark season watched** and **Mark All Watched** skip episodes whose air date
-is still to come, so a show in the middle of a season stays in `Watching`. An
-episode with no air date is marked like the rest. You can still tick any
-single episode yourself.
+**Mark season watched** and **Mark All Watched** ask first, because nothing
+unmarks that many episodes at once. They skip episodes whose air date is still
+to come, so a show in the middle of a season stays in `Watching`. An episode
+with no air date counts as still to come while the show is running, and as
+aired once the show has ended. You can still tick any single episode yourself.
 
 If a show is `Ongoing` or `Finished` and you hit **Refresh Metadata** and
 TMDB has added episodes since you last checked, it drops back to `Watching`
 automatically, since not everything is watched anymore.
 
-A refresh also removes seasons and episodes TMDB has _stopped_ reporting, so
-what's stored matches what TMDB currently says. This deletes whatever you'd
-marked watched on them, which can't be undone — the alternative was episodes
-that no longer exist lingering forever, inflating a season's progress and
-counting toward its category. Two exceptions: a refresh that comes back with
-no seasons at all is treated as a bad answer and removes nothing, and a
-season TMDB lists with no episodes yet is honoured as the real state it is.
-If TMDB counts episodes for a season but its page is missing or lists none, the
-refresh fails and nothing is changed.
+A refresh also removes seasons and episodes TMDB has _stopped_ reporting,
+except the episodes you marked watched: TMDB is edited by its users, so a season
+can disappear and come back, and a deleted mark can't be recovered. A kept
+episode never holds a show back, since it counts as watched. To get rid of one,
+untick it and refresh again. A refresh that comes back with no seasons at all is treated as a bad
+answer and removes nothing, while a season TMDB lists with no episodes yet is
+honoured as the real state it is. If TMDB counts episodes for a season but its
+page is missing or lists none, the refresh fails and nothing is changed.
 
 **Specials** (TMDB season 0) are excluded from these rules entirely. They're
 stored, shown, and individually checkable, but whether they're watched has no
@@ -154,6 +157,22 @@ Settings, or add a show for the first time.
 The database — TMDB key, shows, and all watched progress — is a single SQLite
 file. Settings → **Download Backup** streams a consistent snapshot taken with
 `VACUUM INTO`, so it's safe even with uncheckpointed WAL writes.
+
+To put a backup back, stop GoTime and replace all three of its files, not just
+the main one:
+
+```bash
+rm -f gotime.db gotime.db-wal gotime.db-shm
+cp gotime-backup-20261226-225900.db gotime.db
+```
+
+Copying a backup over `gotime.db` while GoTime is running, or after it was
+killed, can corrupt it: SQLite mixes in the recent writes it keeps in
+`gotime.db-wal`.
+
+With Docker, rename the backup to `gotime.db` and run `docker compose down -v`,
+which **erases the current data**. Then copy the backup in with the last three
+commands under [Behind a reverse proxy](#behind-a-reverse-proxy).
 
 ## Resetting data
 
@@ -213,9 +232,9 @@ marked `hx-swap-oob`. A single tick leaves the episode list out: the browser
 already shows that box correctly, and replacing it would lose a quick second
 click and the keyboard focus. Everything else (refresh, delete, add,
 settings) is a plain form. With JavaScript switched off, the two mark-watched
-buttons fall back to a redirect and a full re-render, which lands on the same
-state. The checkbox for a single episode needs JavaScript: without it, ticking
-saves nothing.
+buttons don't ask first, and fall back to a redirect and a full re-render, which
+lands on the same state. The checkbox for a single episode needs JavaScript:
+without it, ticking saves nothing.
 
 **Seasons are `<details>` elements.** Opening and closing a season is the
 browser's job, which is why an htmx swap of a season's contents doesn't

@@ -51,7 +51,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:    *bind,
-		Handler: logRequests(checkHost(*hosts, routes(app))),
+		Handler: logRequests(routes(app, *hosts)),
 		// Only the header timeout is set. A refresh of every tracked show
 		// is one long request by design, so capping the write side would
 		// cut it off part-way.
@@ -90,7 +90,8 @@ func run() error {
 	return nil
 }
 
-func routes(app *App) http.Handler {
+// routes is the whole app. hosts is the domain names it answers to; see checkHost.
+func routes(app *App, hosts string) http.Handler {
 	mux := http.NewServeMux()
 
 	// Pages.
@@ -125,8 +126,8 @@ func routes(app *App) http.Handler {
 	// There is no login or token to stop another site's page from submitting
 	// a form here, so go by what the browser says about where a request came
 	// from. Only GET, HEAD and OPTIONS are let through from anywhere.
-	// checkHost, in run, covers what this cannot see.
-	return http.NewCrossOriginProtection().Handler(mux)
+	// checkHost covers what this cannot see.
+	return checkHost(hosts, http.NewCrossOriginProtection().Handler(mux))
 }
 
 // checkHost refuses requests made to a domain name that is not in allowed, a

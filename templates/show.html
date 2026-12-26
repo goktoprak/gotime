@@ -39,6 +39,7 @@
                 action="/shows/{{ .ID }}/mark-watched"
                 hx-post="/shows/{{ .ID }}/mark-watched"
                 hx-swap="none"
+                hx-confirm="Mark every aired episode of this show watched?"
             >
                 <button class="btn" type="submit">Mark All Watched</button>
             </form>
@@ -76,6 +77,7 @@
             action="/seasons/{{ .ID }}/mark-watched"
             hx-post="/seasons/{{ .ID }}/mark-watched"
             hx-swap="none"
+            hx-confirm="Mark every aired episode of this season watched?"
         >
             <button class="btn mark-season-btn" type="submit">
                 Mark season watched

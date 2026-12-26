@@ -70,6 +70,9 @@ func render(w http.ResponseWriter, status int, page string, data any) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	// Without this, another site could show the page in an invisible frame
+	// and have its own visitors click the buttons here.
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.WriteHeader(status)
 	buf.WriteTo(w)
 }

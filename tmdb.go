@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -15,9 +17,8 @@ import (
 const tmdbBaseURL = "https://api.themoviedb.org/3"
 
 // maxInFlight bounds how many TMDB requests this process has open at once,
-// counted across every show being refreshed rather than per show. One
-// global cap is what lets refresh-all fetch several shows at a time without
-// two separate limits multiplying into a burst TMDB would throttle.
+// counted across everything it is doing: a show added during a refresh-all
+// shares the cap with it.
 const maxInFlight = 8
 
 // minRequestInterval spaces out the starts of TMDB requests. The
@@ -27,6 +28,9 @@ const maxInFlight = 8
 // bursts small, this keeps the average under TMDB's limit whatever the
 // network is doing that day.
 const minRequestInterval = 25 * time.Millisecond
+
+// seasonsPerRequest is the most items TMDB appends to one answer.
+const seasonsPerRequest = 20
 
 // TMDB is a client for the handful of TMDB endpoints this app uses. The key
 // is passed per call because it lives in the database and can change while
@@ -108,8 +112,8 @@ type tmdbSeason struct {
 // get performs one authenticated TMDB request and decodes it into out.
 // Every request in the process passes through here, which is where the
 // in-flight cap is applied.
-func (t *TMDB) get(ctx context.Context, path, apiKey string, out any) error {
-	endpoint := t.baseURL + path + "?" + url.Values{"api_key": {apiKey}}.Encode()
+func (t *TMDB) get(ctx context.Context, path string, query url.Values, out any) error {
+	endpoint := t.baseURL + path + "?" + query.Encode()
 
 	// Waiting for a slot is itself cancellable, so a caller that gives up
 	// doesn't leave goroutines queued behind a cap they no longer need.
@@ -183,17 +187,20 @@ func (t *TMDB) pace(ctx context.Context) error {
 // without needing to know any show or season id.
 func (t *TMDB) ValidateKey(ctx context.Context, apiKey string) error {
 	var discard json.RawMessage
-	return t.get(ctx, "/authentication", apiKey, &discard)
+	return t.get(ctx, "/authentication", url.Values{"api_key": {apiKey}}, &discard)
 }
 
-// FetchShow reads a show and every one of its seasons. Nothing is written
-// here: the caller hands the whole result to the store, which applies it in
-// one transaction. Fetching everything up front is what makes that
+// FetchShow reads a show and every one of its seasons: one request to learn
+// which seasons there are, then one for every twenty of them. Nothing is
+// written here: the caller hands the whole result to the store, which applies
+// it in one transaction. Fetching everything up front is what makes that
 // atomicity possible - a failure part-way through leaves no trace in the
 // database.
 func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*FetchedShow, error) {
+	path := fmt.Sprintf("/tv/%d", tmdbID)
+	query := url.Values{"api_key": {apiKey}}
 	var show tmdbShow
-	if err := t.get(ctx, fmt.Sprintf("/tv/%d", tmdbID), apiKey, &show); err != nil {
+	if err := t.get(ctx, path, query, &show); err != nil {
 		return nil, err
 	}
 
@@ -204,69 +211,47 @@ func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*Fet
 		PosterPath:   show.PosterPath,
 		BackdropPath: show.BackdropPath,
 		TMDBStatus:   show.Status,
-		Seasons:      make([]FetchedSeason, len(show.Seasons)),
 	}
+	for batch := range slices.Chunk(show.Seasons, seasonsPerRequest) {
+		names := make([]string, len(batch))
+		for i, summary := range batch {
+			names[i] = fmt.Sprintf("season/%d", summary.SeasonNumber)
+		}
+		query.Set("append_to_response", strings.Join(names, ","))
+		// The show once more, now with each season as an extra field under
+		// the name it was asked for by.
+		var answer map[string]json.RawMessage
+		if err := t.get(ctx, path, query, &answer); err != nil {
+			return nil, err
+		}
 
-	// Results are written into their own slot rather than appended, so the
-	// seasons keep TMDB's order however the requests interleave.
-	// No limit here: get bounds the requests process-wide, so a
-	// forty-season show queues forty goroutines rather than firing forty
-	// requests.
-	var (
-		wg       sync.WaitGroup
-		mu       sync.Mutex
-		firstErr error
-	)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	for i, summary := range show.Seasons {
-		wg.Add(1)
-		go func(i int, number int64, name string, episodeCount int64) {
-			defer wg.Done()
-
+		for i, summary := range batch {
+			// A season TMDB lists but has no page for yet - one announced
+			// before any episodes exist - is missing from the answer. It is
+			// still tracked, just with no episodes.
 			var season tmdbSeason
-			err := t.get(ctx, fmt.Sprintf("/tv/%d/season/%d", tmdbID, number), apiKey, &season)
-
-			mu.Lock()
-			defer mu.Unlock()
-			var apiErr *tmdbError
-			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-				// A season TMDB lists but has no page for yet - one
-				// announced before any episodes exist - is not a failure.
-				// The season is still tracked, just with no episodes.
-				err = nil
+			if page, ok := answer[names[i]]; ok {
+				if err := json.Unmarshal(page, &season); err != nil {
+					return nil, fmt.Errorf("%w: response could not be read: %w", errTMDB, err)
+				}
 			}
 			// Unless the summary counts episodes: then an empty season is a
 			// fault, and a refresh that believed it would delete every
-			// watched mark in there.
-			if err == nil && episodeCount > 0 && len(season.Episodes) == 0 {
-				err = fmt.Errorf("season %d: %w", number, errSeasonEmpty)
-			}
-			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-					// Nothing partial is usable, so stop the rest early.
-					cancel()
-				}
-				return
+			// unwatched episode in there.
+			if summary.EpisodeCount > 0 && len(season.Episodes) == 0 {
+				return nil, fmt.Errorf("season %d: %w", summary.SeasonNumber, errSeasonEmpty)
 			}
 			episodes := make([]FetchedEpisode, len(season.Episodes))
 			for j, e := range season.Episodes {
 				episodes[j] = FetchedEpisode{Number: e.EpisodeNumber, Name: e.Name, AirDate: e.AirDate}
 			}
-			fetched.Seasons[i] = FetchedSeason{
-				Number:       number,
-				Name:         name,
-				EpisodeCount: episodeCount,
+			fetched.Seasons = append(fetched.Seasons, FetchedSeason{
+				Number:       summary.SeasonNumber,
+				Name:         summary.Name,
+				EpisodeCount: summary.EpisodeCount,
 				Episodes:     episodes,
-			}
-		}(i, summary.SeasonNumber, summary.Name, summary.EpisodeCount)
-	}
-	wg.Wait()
-
-	if firstErr != nil {
-		return nil, firstErr
+			})
+		}
 	}
 	return fetched, nil
 }

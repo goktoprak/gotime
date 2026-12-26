@@ -7,6 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +17,9 @@ import (
 	"testing"
 	"time"
 )
+
+// testHost is the host httptest makes its requests to.
+const testHost = "example.com"
 
 // testApp is the whole app over a throwaway database, with TMDB faked at
 // the seam newTMDB already provides: a real client pointed at a real
@@ -31,7 +37,7 @@ func testApp(t *testing.T) (*App, http.Handler) {
 func appWithTMDB(t *testing.T, server *httptest.Server) (*App, http.Handler) {
 	t.Helper()
 	app := &App{store: testStore(t), tmdb: newTMDB(server.Client(), server.URL)}
-	return app, routes(app)
+	return app, routes(app, testHost)
 }
 
 // tmdbServer is a fake TMDB that reports one show and nothing else.
@@ -45,25 +51,18 @@ func tmdbServer(t *testing.T, show *FetchedShow) *httptest.Server {
 }
 
 // serveTMDB answers the two requests FetchShow makes: the show itself, then
-// one season at a time. A season the show does not list gets TMDB's own
-// 404 shape rather than a bare status, because that is the answer the app
-// has to survive.
+// the show again with the seasons asked for, each under the name it was asked
+// for by. A season the show does not list is left out, as TMDB does.
 func serveTMDB(w http.ResponseWriter, r *http.Request, show *FetchedShow) {
-	w.Header().Set("Content-Type", "application/json")
-
-	_, number, isSeason := strings.Cut(r.URL.Path, "/season/")
-	if !isSeason {
-		json.NewEncoder(w).Encode(showBody(show))
-		return
-	}
+	body := showBody(show)
+	asked := strings.Split(r.URL.Query().Get("append_to_response"), ",")
 	for _, season := range show.Seasons {
-		if strconv.FormatInt(season.Number, 10) == number {
-			json.NewEncoder(w).Encode(seasonBody(season))
-			return
+		if name := "season/" + itoa(season.Number); slices.Contains(asked, name) {
+			body[name] = seasonBody(season)
 		}
 	}
-	w.WriteHeader(http.StatusNotFound)
-	w.Write([]byte(`{"success":false,"status_code":34}`))
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(body)
 }
 
 // showBody and seasonBody are TMDB's wire shapes, written out by hand
@@ -406,6 +405,19 @@ func TestMarkingAShowSwapsEverySeason(t *testing.T) {
 	}
 }
 
+// Nothing unmarks a season or a show in one go, so one stray tap must not be
+// enough to mark it.
+func TestMarkingManyEpisodesAsksFirst(t *testing.T) {
+	app, handler := testApp(t)
+	show := seedFullShow(t, app)
+
+	page := get(t, handler, "/show/"+itoa(show.ID)).Body.String()
+	// The show's button, and one for each of its two seasons.
+	if got := strings.Count(page, "hx-confirm="); got != 3 {
+		t.Errorf("%d buttons ask first, want 3", got)
+	}
+}
+
 // A POST without htmx's header has to land back on the show page having done
 // the same thing. All three routes answer it, though with JavaScript off the
 // page sends one only for a season or a show, never for a single episode.
@@ -572,7 +584,7 @@ func TestAddingAShowSomeoneElseAddedFirstIsAConflictNotACrash(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	app.tmdb = newTMDB(server.Client(), server.URL)
-	handler := routes(app)
+	handler := routes(app, testHost)
 
 	if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
 		t.Fatalf("setting key: %v", err)
@@ -604,7 +616,7 @@ func TestAddingAShowSomeoneElseAddedFirstIsAConflictNotACrash(t *testing.T) {
 	}
 }
 
-// The comment at handlers.go:169 claims a failed fetch leaves no trace.
+// The comment in addShow claims a failed fetch leaves no trace.
 // Nothing checked it, and the cost of it being wrong is a TMDB id that can
 // never be added again.
 func TestAFailedFetchLeavesNothingTracked(t *testing.T) {
@@ -706,26 +718,26 @@ func TestRefreshingAShowPullsNewEpisodes(t *testing.T) {
 }
 
 // A season TMDB counts episodes for but returns none of is TMDB contradicting
-// itself. Reading that as an empty season would delete every watched mark in
-// it, permanently, so the refresh has to fail and write nothing.
-func TestRefreshingWhenASeasonComesBackEmptyKeepsTheWatchedMarks(t *testing.T) {
+// itself. Reading that as an empty season would delete every unwatched episode
+// in it, and the show could pass for finished, so the refresh has to fail and
+// write nothing.
+func TestRefreshingWhenASeasonComesBackEmptyChangesNothing(t *testing.T) {
 	cases := []struct {
-		name   string
-		status int
-		body   string
+		name      string
+		seasonTwo any
 	}{
-		{"missing page", http.StatusNotFound, `{"success":false,"status_code":34}`},
-		{"no episodes on the page", http.StatusOK, `{"episodes":[]}`},
+		{"missing page", nil},
+		{"no episodes on the page", map[string]any{"episodes": []any{}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if strings.HasSuffix(r.URL.Path, "/season/2") {
-					w.WriteHeader(c.status)
-					w.Write([]byte(c.body))
-					return
+				body := showBody(fullShow())
+				body["season/1"] = seasonBody(fullShow().Seasons[0])
+				if c.seasonTwo != nil {
+					body["season/2"] = c.seasonTwo
 				}
-				serveTMDB(w, r, fullShow())
+				json.NewEncoder(w).Encode(body)
 			}))
 			t.Cleanup(server.Close)
 
@@ -733,9 +745,6 @@ func TestRefreshingWhenASeasonComesBackEmptyKeepsTheWatchedMarks(t *testing.T) {
 			show := seedFullShow(t, app)
 			if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
 				t.Fatalf("setting key: %v", err)
-			}
-			if _, err := app.store.MarkShow(ctx(), show.ID); err != nil {
-				t.Fatalf("marking: %v", err)
 			}
 
 			rec := post(t, handler, "/shows/"+itoa(show.ID)+"/refresh", false, nil)
@@ -748,21 +757,8 @@ func TestRefreshingWhenASeasonComesBackEmptyKeepsTheWatchedMarks(t *testing.T) {
 					t.Errorf("the show page says %q", wrong)
 				}
 			}
-
-			detail, err := app.store.Detail(ctx(), show.ID)
-			if err != nil {
-				t.Fatalf("reading detail: %v", err)
-			}
-			var watched int
-			for _, season := range detail.Seasons {
-				for _, episode := range season.Episodes {
-					if episode.Watched {
-						watched++
-					}
-				}
-			}
-			if watched != 5 {
-				t.Errorf("%d watched marks after the failed refresh, want all 5", watched)
+			if got := countEpisodes(t, app.store, show.ID); got != 5 {
+				t.Errorf("%d episodes after the failed refresh, want all 5", got)
 			}
 		})
 	}
@@ -869,10 +865,19 @@ func TestAnotherSiteCannotSubmitAForm(t *testing.T) {
 	}
 }
 
+// Regression: another site could show a page in an invisible frame, so that a
+// click on that site landed on a button here.
+func TestPagesCannotBeFramed(t *testing.T) {
+	_, handler := testApp(t)
+	if got := get(t, handler, "/").Header().Get("Content-Security-Policy"); got != "frame-ancestors 'none'" {
+		t.Errorf("Content-Security-Policy = %q", got)
+	}
+}
+
 // Regression: a site that points its own domain name at this app looks like
 // the app itself to the browser, and could download the backup.
 func TestOnlyKnownHostNamesAreAnswered(t *testing.T) {
-	_, handler := testApp(t)
+	app, _ := testApp(t)
 	for _, c := range []struct {
 		allowed string
 		host    string
@@ -892,7 +897,7 @@ func TestOnlyKnownHostNamesAreAnswered(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/export", nil)
 		req.Host = c.host
 		rec := httptest.NewRecorder()
-		checkHost(c.allowed, handler).ServeHTTP(rec, req)
+		routes(app, c.allowed).ServeHTTP(rec, req)
 		if rec.Code != c.status {
 			t.Errorf("host %q with %q allowed: status = %d, want %d", c.host, c.allowed, rec.Code, c.status)
 		}
@@ -947,7 +952,7 @@ func TestSavingAnAPIKeyStoresOnlyOneTMDBAccepts(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			tmdb, requests := fakeTMDB(t, 0, -1, 0)
 			app := &App{store: testStore(t), tmdb: tmdb}
-			handler := routes(app)
+			handler := routes(app, testHost)
 			if err := app.store.SetAPIKey(ctx(), "old-key"); err != nil {
 				t.Fatalf("setting key: %v", err)
 			}
@@ -989,7 +994,7 @@ func TestDeletingTheAPIKeyClearsIt(t *testing.T) {
 
 func TestTheBackupDownloadIsARealDatabase(t *testing.T) {
 	app, handler := testApp(t)
-	seedFullShow(t, app)
+	show := seedFullShow(t, app)
 
 	rec := get(t, handler, "/export")
 	if rec.Code != http.StatusOK {
@@ -998,9 +1003,18 @@ func TestTheBackupDownloadIsARealDatabase(t *testing.T) {
 	if !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment;") {
 		t.Errorf("content-disposition = %q", rec.Header().Get("Content-Disposition"))
 	}
-	// Every SQLite file starts with this.
-	if !strings.HasPrefix(rec.Body.String(), "SQLite format 3") {
-		t.Error("the download is not a SQLite database")
+	// Opened the way a restored backup is, and holding what was saved.
+	path := filepath.Join(t.TempDir(), "gotime.db")
+	if err := os.WriteFile(path, rec.Body.Bytes(), 0o600); err != nil {
+		t.Fatalf("saving the backup: %v", err)
+	}
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatalf("opening the backup: %v", err)
+	}
+	defer db.Close()
+	if got := countEpisodes(t, NewStore(db), show.ID); got != 5 {
+		t.Errorf("the backup holds %d episodes of the show, want 5", got)
 	}
 }
 
@@ -1037,17 +1051,14 @@ func TestRefreshAllCountsEveryShow(t *testing.T) {
 			w.Write([]byte(`{"success":false,"status_code":34}`))
 			return
 		}
-		if strings.Contains(r.URL.Path, "/season/") {
-			w.Write([]byte(`{"episodes":[{"episode_number":1,"name":"Pilot","air_date":"2011-04-17"}]}`))
-			return
-		}
 		w.Write([]byte(`{"id":1,"name":"Refreshed","status":"Ended",
-			"seasons":[{"season_number":1,"name":"Season 1","episode_count":1}]}`))
+			"seasons":[{"season_number":1,"name":"Season 1","episode_count":1}],
+			"season/1":{"episodes":[{"episode_number":1,"name":"Pilot","air_date":"2011-04-17"}]}}`))
 	}))
 	t.Cleanup(server.Close)
 
 	app := &App{store: testStore(t), tmdb: newTMDB(server.Client(), server.URL)}
-	handler := routes(app)
+	handler := routes(app, testHost)
 	if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
 		t.Fatalf("setting key: %v", err)
 	}
@@ -1125,7 +1136,7 @@ func TestRefreshAllStopsWhenTheClientGoesAway(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	app := &App{store: testStore(t), tmdb: newTMDB(server.Client(), server.URL)}
-	handler := routes(app)
+	handler := routes(app, testHost)
 	if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
 		t.Fatalf("setting key: %v", err)
 	}

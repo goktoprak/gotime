@@ -271,10 +271,9 @@ func (s *Store) InsertShow(ctx context.Context, fetched *FetchedShow) (Show, err
 }
 
 // ApplyRefresh re-writes an existing show's metadata, seasons and episodes
-// in one transaction, leaving the show holding exactly what TMDB reported.
-// Watched marks on episodes TMDB still reports survive; new episodes arrive
-// unwatched; seasons and episodes TMDB has dropped are removed along with
-// any marks they carried.
+// in one transaction, leaving the show holding what TMDB reported. Watched
+// marks survive, even on episodes TMDB has dropped; new episodes arrive
+// unwatched; dropped seasons and episodes that were not watched are removed.
 func (s *Store) ApplyRefresh(ctx context.Context, showID int64, fetched *FetchedShow) (Show, error) {
 	var show Show
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -345,22 +344,19 @@ func writeSeasons(ctx context.Context, tx *sql.Tx, showID int64, fetched *Fetche
 	return nil
 }
 
-// reconcileSeasons deletes the seasons and episodes TMDB no longer reports.
-// writeSeasons has already written everything the fetch contained; this is
-// the other half of making the stored show match it, and the two together
-// are what "refresh" means.
+// reconcileSeasons deletes the seasons and episodes TMDB no longer reports,
+// except the episodes marked watched. writeSeasons has already written
+// everything the fetch contained; this is the other half of making the stored
+// show match it, and the two together are what "refresh" means.
 //
 // Only a refresh reconciles. A brand new show has nothing to reconcile
 // against, so InsertShow simply doesn't call this - rather than passing
 // writeSeasons a flag that would make it mean two different things.
 //
-// Deleting an episode deletes the watched mark it carried, which cannot be
-// undone. That is deliberate: an episode TMDB has withdrawn - usually
-// because a season was renumbered - otherwise counts toward the category
-// forever. Nothing is stranded by that on its own, since marking the
-// phantom watched does restore a finished show; what remains is a stored
-// row set that disagrees with TMDB permanently, and compounds every time a
-// season is reorganised. That is what the irreversible delete buys.
+// A watched episode stays because its mark could not be got back, and TMDB can
+// drop a season and restore it later. It cannot hold the show back, since it
+// counts as watched too. An unwatched one would, forever, so that one goes.
+// Unticking a kept episode and refreshing again removes it.
 func reconcileSeasons(ctx context.Context, tx *sql.Tx, showID int64, fetched *FetchedShow) error {
 	// A fetch that reports no seasons at all is a bad answer, not an
 	// instruction to empty the show. Nothing here can tell one from the
@@ -369,18 +365,25 @@ func reconcileSeasons(ctx context.Context, tx *sql.Tx, showID int64, fetched *Fe
 		return nil
 	}
 
-	// Seasons first: their episodes go with them through ON DELETE CASCADE,
-	// so the per-season pass below only ever sees seasons TMDB reported.
-	// Specials (season 0) are reconciled by the same rule as any other
-	// season - they are excluded from the category, not from the data.
+	// Dropped seasons first, so the per-season pass below only ever sees
+	// seasons TMDB reported. Specials (season 0) are reconciled by the same
+	// rule as any other season - they are excluded from the category, not from
+	// the data.
 	args := make([]any, 0, len(fetched.Seasons)+1)
 	args = append(args, showID)
 	for _, season := range fetched.Seasons {
 		args = append(args, season.Number)
 	}
+	dropped := `show_id = ? AND tmdb_season_number NOT IN (` + placeholders(len(fetched.Seasons)) + `)`
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM episodes
+		 WHERE watched = 0 AND season_id IN (SELECT id FROM seasons WHERE `+dropped+`)`,
+		args...); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM seasons
-		 WHERE show_id = ? AND tmdb_season_number NOT IN (`+placeholders(len(fetched.Seasons))+`)`,
+		 WHERE `+dropped+` AND NOT EXISTS (SELECT 1 FROM episodes WHERE season_id = seasons.id)`,
 		args...); err != nil {
 		return err
 	}
@@ -391,12 +394,13 @@ func reconcileSeasons(ctx context.Context, tx *sql.Tx, showID int64, fetched *Fe
 	// lists is three orders of magnitude below that.
 	for _, season := range fetched.Seasons {
 		query := `DELETE FROM episodes
-		          WHERE season_id = (SELECT id FROM seasons
+		          WHERE watched = 0
+		            AND season_id = (SELECT id FROM seasons
 		                             WHERE show_id = ? AND tmdb_season_number = ?)`
 		args := []any{showID, season.Number}
 		// A season TMDB lists with no episodes yet - announced but unaired -
-		// is a real state, so everything stored under it goes. The branch is
-		// here because `NOT IN ()` is not valid SQL, not because the empty
+		// is a real state, so everything unwatched under it goes. The branch
+		// is here because `NOT IN ()` is not valid SQL, not because the empty
 		// case means something different.
 		if len(season.Episodes) > 0 {
 			query += ` AND tmdb_episode_number NOT IN (` + placeholders(len(season.Episodes)) + `)`
@@ -472,9 +476,10 @@ func (s *Store) SetEpisodeWatched(ctx context.Context, episodeID int64, watched 
 	return update, nil
 }
 
-// aired is the SQL condition for an episode that can have been watched. One
-// with no date counts as aired: TMDB has old episodes without one.
-const aired = `(air_date IS NULL OR air_date <= date('now'))`
+// aired is the SQL condition for an episode that can have been watched. Its
+// parameter is whether the show is still airing: an episode with no date is
+// then one still to come, and otherwise an old one TMDB has no date for.
+const aired = `(air_date <= date('now') OR (air_date IS NULL AND NOT ?))`
 
 // MarkSeason marks every aired episode of one season watched.
 func (s *Store) MarkSeason(ctx context.Context, seasonID int64) (WatchUpdate, error) {
@@ -493,12 +498,17 @@ func (s *Store) MarkSeason(ctx context.Context, seasonID int64) (WatchUpdate, er
 		if err != nil {
 			return err
 		}
+		show, err := loadShow(ctx, tx, showID)
+		if err != nil {
+			return err
+		}
 
 		// `AND watched = 0` keeps the original watch time on episodes that
 		// were already marked: re-marking a season must not rewrite history.
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE episodes SET watched = 1, watched_at = ?
-			 WHERE season_id = ? AND watched = 0 AND `+aired, now(), seasonID); err != nil {
+			 WHERE season_id = ? AND watched = 0 AND `+aired,
+			now(), seasonID, tmdbStatusIsAiring(show.TMDBStatus)); err != nil {
 			return err
 		}
 		if err := recomputeCategory(ctx, tx, showID); err != nil {
@@ -522,13 +532,15 @@ func (s *Store) MarkShow(ctx context.Context, showID int64) (WatchUpdate, error)
 		// The check now reads through the transaction that does the
 		// mutating, so it cannot be answered by a row the update no longer
 		// sees.
-		if _, err := loadShow(ctx, tx, showID); err != nil {
+		show, err := loadShow(ctx, tx, showID)
+		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE episodes SET watched = 1, watched_at = ?
 			 WHERE season_id IN (SELECT id FROM seasons WHERE show_id = ?)
-			   AND watched = 0 AND `+aired, now(), showID); err != nil {
+			   AND watched = 0 AND `+aired,
+			now(), showID, tmdbStatusIsAiring(show.TMDBStatus)); err != nil {
 			return err
 		}
 		if err := recomputeCategory(ctx, tx, showID); err != nil {

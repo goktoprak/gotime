@@ -14,8 +14,9 @@ import (
 )
 
 // fakeTMDB serves the shape of the real API for one show with `seasons`
-// seasons of two episodes each. failSeason, when not -1, answers failStatus;
-// if that is a 404, the show lists the season with no episodes, as TMDB does.
+// seasons of two episodes each, which it appends when asked. failSeason, when
+// not -1, answers failStatus; if that is a 404, the show lists the season with
+// no episodes and leaves it out of what it appends, as TMDB does.
 func fakeTMDB(t *testing.T, seasons int, failSeason int, failStatus int) (*TMDB, *int32) {
 	t.Helper()
 	var requests int32
@@ -27,21 +28,8 @@ func fakeTMDB(t *testing.T, seasons int, failSeason int, failStatus int) (*TMDB,
 			return
 		}
 
-		var number int
-		if n, _ := fmt.Sscanf(r.URL.Path, "/tv/1399/season/%d", &number); n == 1 {
-			if number == failSeason {
-				http.Error(w, `{"status_message":"Error"}`, failStatus)
-				return
-			}
-			fmt.Fprintf(w, `{"episodes":[
-				{"episode_number":1,"name":"S%dE1","air_date":"2011-04-17"},
-				{"episode_number":2,"name":"S%dE2","air_date":null}
-			]}`, number, number)
-			return
-		}
-
 		if r.URL.Path == "/tv/1399" {
-			var list []string
+			var list, appended []string
 			for i := range seasons {
 				episodes := 2
 				if i == failSeason && failStatus == http.StatusNotFound {
@@ -50,9 +38,30 @@ func fakeTMDB(t *testing.T, seasons int, failSeason int, failStatus int) (*TMDB,
 				list = append(list, fmt.Sprintf(
 					`{"season_number":%d,"name":"Season %d","episode_count":%d}`, i, i, episodes))
 			}
+			asked := strings.Split(r.URL.Query().Get("append_to_response"), ",")
+			if len(asked) > 20 {
+				t.Errorf("asked for %d seasons at once, TMDB takes 20", len(asked))
+			}
+			for _, name := range asked {
+				var number int
+				if n, _ := fmt.Sscanf(name, "season/%d", &number); n != 1 {
+					continue
+				}
+				if number == failSeason {
+					if failStatus == http.StatusNotFound {
+						continue
+					}
+					http.Error(w, `{"status_message":"Error"}`, failStatus)
+					return
+				}
+				appended = append(appended, fmt.Sprintf(`,"season/%d":{"episodes":[
+					{"episode_number":1,"name":"S%dE1","air_date":"2011-04-17"},
+					{"episode_number":2,"name":"S%dE2","air_date":null}
+				]}`, number, number, number))
+			}
 			fmt.Fprintf(w, `{"id":1399,"name":"Game of Thrones","overview":"Nine noble families.",
-				"poster_path":"/poster.jpg","backdrop_path":null,"status":"Ended","seasons":[%s]}`,
-				strings.Join(list, ","))
+				"poster_path":"/poster.jpg","backdrop_path":null,"status":"Ended","seasons":[%s]%s}`,
+				strings.Join(list, ","), strings.Join(appended, ""))
 			return
 		}
 
@@ -64,9 +73,9 @@ func fakeTMDB(t *testing.T, seasons int, failSeason int, failStatus int) (*TMDB,
 }
 
 func TestFetchShowReadsEverySeasonInOrder(t *testing.T) {
-	// More seasons than may be in flight at once, so the ordering below is
-	// a real claim about the concurrency and not an accident.
-	tmdb, _ := fakeTMDB(t, maxInFlight*3, -1, 0)
+	// More seasons than fit in one request, so the order has to survive two.
+	const seasons = seasonsPerRequest + 4
+	tmdb, requests := fakeTMDB(t, seasons, -1, 0)
 
 	show, err := tmdb.FetchShow(context.Background(), 1399, "good-key")
 	if err != nil {
@@ -83,8 +92,13 @@ func TestFetchShowReadsEverySeasonInOrder(t *testing.T) {
 	if show.BackdropPath != "" {
 		t.Errorf("backdrop = %q, want empty", show.BackdropPath)
 	}
-	if len(show.Seasons) != maxInFlight*3 {
-		t.Fatalf("got %d seasons, want %d", len(show.Seasons), maxInFlight*3)
+	if len(show.Seasons) != seasons {
+		t.Fatalf("got %d seasons, want %d", len(show.Seasons), seasons)
+	}
+	// One for the show, then one for every twenty seasons. A request per
+	// season makes refresh-all several times slower.
+	if got := atomic.LoadInt32(requests); got != 3 {
+		t.Errorf("made %d requests, want 3", got)
 	}
 	for i, season := range show.Seasons {
 		if season.Number != int64(i) {
@@ -106,7 +120,7 @@ func TestFetchShowReadsEverySeasonInOrder(t *testing.T) {
 // episodes exist - is not a failure: the season is still tracked, just with
 // no episodes.
 func TestAMissingSeasonPageIsTrackedEmpty(t *testing.T) {
-	tmdb, requests := fakeTMDB(t, 4, 2, http.StatusNotFound)
+	tmdb, _ := fakeTMDB(t, 4, 2, http.StatusNotFound)
 
 	show, err := tmdb.FetchShow(context.Background(), 1399, "good-key")
 	if err != nil {
@@ -119,10 +133,7 @@ func TestAMissingSeasonPageIsTrackedEmpty(t *testing.T) {
 		t.Errorf("season 2 = %+v, want number 2 with no episodes", got)
 	}
 	if len(show.Seasons[1].Episodes) != 2 {
-		t.Errorf("season 1 has %d episodes, want 2 - the fetch must not stop early", len(show.Seasons[1].Episodes))
-	}
-	if got := atomic.LoadInt32(requests); got != 5 {
-		t.Errorf("made %d requests, want 5 - a missing page must not cancel the rest", got)
+		t.Errorf("season 1 has %d episodes, want 2", len(show.Seasons[1].Episodes))
 	}
 }
 
@@ -267,8 +278,8 @@ func TestAFailedRequestKeepsTheKeyOutOfTheLog(t *testing.T) {
 }
 
 // TestRequestsAreCappedInFlight covers the promise refresh-all relies on:
-// running several shows at once cannot multiply into a burst, because the
-// cap is counted across the whole process.
+// however many shows are being read at once, the cap is counted across the
+// whole process.
 func TestRequestsAreCappedInFlight(t *testing.T) {
 	var (
 		mu      sync.Mutex
@@ -292,24 +303,16 @@ func TestRequestsAreCappedInFlight(t *testing.T) {
 		inParts--
 		mu.Unlock()
 
-		if strings.Contains(r.URL.Path, "/season/") {
-			w.Write([]byte(`{"episodes":[]}`))
-			return
-		}
-		seasons := make([]string, 0, 10)
-		for i := range 10 {
-			seasons = append(seasons, fmt.Sprintf(`{"season_number":%d,"name":"S%d","episode_count":0}`, i, i))
-		}
-		fmt.Fprintf(w, `{"id":1,"name":"X","status":"Ended","seasons":[%s]}`, strings.Join(seasons, ","))
+		w.Write([]byte(`{"id":1,"name":"X","status":"Ended","seasons":[]}`))
 	}))
 	t.Cleanup(server.Close)
 
 	tmdb := newTMDB(server.Client(), server.URL)
 
-	// Four shows at once, eleven requests each: without a shared cap the
-	// peak would be far above maxInFlight.
+	// Three times as many shows as the cap, so that without it far more than
+	// maxInFlight requests would be open at once.
 	var wg sync.WaitGroup
-	for range 4 {
+	for range 3 * maxInFlight {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

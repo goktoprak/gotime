@@ -14,12 +14,10 @@ import (
 	"time"
 )
 
-// refreshConcurrency is how many shows refresh-all works on at once. The
-// TMDB requests underneath are capped separately and process-wide, so this
-// number decides only how many shows are in flight, not how many requests.
-// Refreshing writes as well as reads and the database takes one writer at a
-// time, so raising this much further buys little.
-const refreshConcurrency = 4
+// refreshConcurrency is how many shows refresh-all works on at once. A show
+// makes one TMDB request at a time, so this is as many as the client lets
+// through together. More would only queue there.
+const refreshConcurrency = maxInFlight
 
 // App is the HTTP layer: it extracts arguments, calls one store operation,
 // and renders. Deciding anything about categories or watched marks is the

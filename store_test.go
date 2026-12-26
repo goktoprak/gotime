@@ -502,35 +502,40 @@ func TestMarkingASeasonLeavesOtherSeasonsAlone(t *testing.T) {
 }
 
 // Regression: marking a season half-way through its run also marked the
-// episodes still to come, which then never showed up as unwatched.
+// episodes still to come, which then never showed up as unwatched. TMDB lists
+// many of those before they have a date.
 func TestMarkingSkipsEpisodesThatHaveNotAired(t *testing.T) {
 	for name, mark := range map[string]func(s *Store, showID, seasonID int64) (WatchUpdate, error){
 		"season": func(s *Store, _, seasonID int64) (WatchUpdate, error) { return s.MarkSeason(ctx(), seasonID) },
 		"show":   func(s *Store, showID, _ int64) (WatchUpdate, error) { return s.MarkShow(ctx(), showID) },
 	} {
-		t.Run(name, func(t *testing.T) {
-			s := testStore(t)
-			showID := seedShow(t, s, "Returning Series", Watchlist)
-			seasonID := addSeason(t, s, showID, 1, 4)
-			if _, err := s.db.Exec(`UPDATE episodes SET air_date = CASE tmdb_episode_number
-				WHEN 1 THEN '2024-01-01' WHEN 2 THEN date('now') WHEN 3 THEN date('now', '+1 day') END`); err != nil {
-				t.Fatalf("setting air dates: %v", err)
-			}
-
-			update, err := mark(s, showID, seasonID)
-			if err != nil {
-				t.Fatalf("marking: %v", err)
-			}
-			// Aired long ago, airs today, airs tomorrow, no date known.
-			for i, want := range []bool{true, true, false, true} {
-				if got := update.Seasons[0].Episodes[i].Watched; got != want {
-					t.Errorf("episode %d watched = %v, want %v", i+1, got, want)
+		// With no date, an episode is still to come while the show runs, and
+		// an old one once it has ended.
+		for status, undated := range map[string]bool{"Returning Series": false, "Ended": true} {
+			t.Run(name+" "+status, func(t *testing.T) {
+				s := testStore(t)
+				showID := seedShow(t, s, status, Watchlist)
+				seasonID := addSeason(t, s, showID, 1, 4)
+				if _, err := s.db.Exec(`UPDATE episodes SET air_date = CASE tmdb_episode_number
+					WHEN 1 THEN '2024-01-01' WHEN 2 THEN date('now') WHEN 3 THEN date('now', '+1 day') END`); err != nil {
+					t.Fatalf("setting air dates: %v", err)
 				}
-			}
-			if update.Show.Category != Watching {
-				t.Errorf("category = %q, want %q", update.Show.Category, Watching)
-			}
-		})
+
+				update, err := mark(s, showID, seasonID)
+				if err != nil {
+					t.Fatalf("marking: %v", err)
+				}
+				// Aired long ago, airs today, airs tomorrow, no date known.
+				for i, want := range []bool{true, true, false, undated} {
+					if got := update.Seasons[0].Episodes[i].Watched; got != want {
+						t.Errorf("episode %d watched = %v, want %v", i+1, got, want)
+					}
+				}
+				if update.Show.Category != Watching {
+					t.Errorf("category = %q, want %q", update.Show.Category, Watching)
+				}
+			})
+		}
 	}
 }
 
@@ -834,9 +839,10 @@ func TestARefreshWritesALargeSeason(t *testing.T) {
 
 // ---------- reconciling a refresh ----------
 
-// A refresh leaves the show holding what TMDB reported and nothing else.
-// Before this, writeSeasons only upserted, so a season TMDB renumbered or
-// withdrew left rows behind that no later refresh could ever clear.
+// A refresh leaves the show holding what TMDB reported, plus any watched
+// episode TMDB has dropped. Before this, writeSeasons only upserted, so a
+// season TMDB renumbered or withdrew left unwatched rows behind that no later
+// refresh could ever clear.
 
 func TestARefreshRemovesEpisodesTMDBNoLongerReports(t *testing.T) {
 	s := testStore(t)
@@ -876,8 +882,7 @@ func TestARefreshRemovesSeasonsTMDBNoLongerReports(t *testing.T) {
 	if len(detail.Seasons) != 1 {
 		t.Fatalf("got %d seasons, want 1", len(detail.Seasons))
 	}
-	// The dropped season's episodes go with it rather than being orphaned,
-	// which the schema's ON DELETE CASCADE is what guarantees.
+	// The dropped season's episodes go with it.
 	if got := countEpisodes(t, s, show.ID); got != 2 {
 		t.Errorf("%d episode rows survive, want 2", got)
 	}
@@ -906,12 +911,9 @@ func TestARefreshRemovesASpecialTMDBNoLongerReports(t *testing.T) {
 	}
 }
 
-// TestARenumberedSeasonLeavesNoPhantomEpisode is the reproduction that
-// prompted this, inverted. TMDB renumbering a season's episodes from (1,2)
-// to (2,3) used to leave three episodes stored where TMDB reports two: the
-// old episode 1 stayed forever, inflating the season's progress line and
-// making "every episode watched" mean one more episode than exists.
-func TestARenumberedSeasonLeavesNoPhantomEpisode(t *testing.T) {
+// A deleted mark cannot be got back, so when TMDB renumbers a season from (1,2)
+// to (2,3), the watched episode 1 it no longer reports is kept.
+func TestARefreshKeepsAWatchedEpisodeTMDBNoLongerReports(t *testing.T) {
 	s := testStore(t)
 	show, err := s.InsertShow(ctx(), fetched("Ended", numberedSeason(1, 1, 2)))
 	if err != nil {
@@ -931,22 +933,60 @@ func TestARenumberedSeasonLeavesNoPhantomEpisode(t *testing.T) {
 		t.Fatalf("reading detail: %v", err)
 	}
 	season := detail.Seasons[0]
-	if season.TotalCount() != 2 {
-		t.Fatalf("season has %d episodes, want 2 - TMDB reports two", season.TotalCount())
+	if season.TotalCount() != 3 {
+		t.Fatalf("season has %d episodes, want 3", season.TotalCount())
 	}
-	for i, want := range []int64{2, 3} {
-		if got := season.Episodes[i].EpisodeNumber; got != want {
-			t.Errorf("episode %d is numbered %d, want %d", i, got, want)
+	// Episode 1 is kept, 2 is still reported, and 3 is new.
+	for i, want := range []bool{true, true, false} {
+		if got := season.Episodes[i].Watched; got != want {
+			t.Errorf("episode %d watched = %v, want %v", season.Episodes[i].EpisodeNumber, got, want)
 		}
 	}
-	// Episode 2 was watched before the renumber and TMDB still reports it,
-	// so its mark survives; episode 3 is new and arrives unwatched.
-	if !season.Episodes[0].Watched || season.Episodes[1].Watched {
-		t.Errorf("watched = %v, %v; want true, false",
-			season.Episodes[0].Watched, season.Episodes[1].Watched)
-	}
 	if detail.Category != Watching {
-		t.Errorf("category = %q, want %q - one of two is watched", detail.Category, Watching)
+		t.Errorf("category = %q, want %q - episode 3 is still to watch", detail.Category, Watching)
+	}
+}
+
+// Regression: a season missing from one answer took its watched marks with it,
+// and they were still gone when TMDB listed it again.
+func TestASeasonTMDBDropsAndRestoresKeepsItsMarks(t *testing.T) {
+	s := testStore(t)
+	whole := fetched("Ended", fetchedSeason(1, 2), fetchedSeason(2, 3))
+	show, err := s.InsertShow(ctx(), whole)
+	if err != nil {
+		t.Fatalf("inserting: %v", err)
+	}
+	detail, err := s.Detail(ctx(), show.ID)
+	if err != nil {
+		t.Fatalf("reading detail: %v", err)
+	}
+	if _, err := s.MarkSeason(ctx(), detail.Seasons[0].ID); err != nil {
+		t.Fatalf("marking season 1: %v", err)
+	}
+	if _, err := s.SetEpisodeWatched(ctx(), detail.Seasons[1].Episodes[0].ID, true); err != nil {
+		t.Fatalf("watching: %v", err)
+	}
+
+	dropped, err := s.ApplyRefresh(ctx(), show.ID, fetched("Ended", fetchedSeason(1, 2)))
+	if err != nil {
+		t.Fatalf("refreshing without season 2: %v", err)
+	}
+	// Its two unwatched episodes are gone, and the one that was kept does not
+	// hold the show back.
+	if dropped.Category != Finished {
+		t.Errorf("category = %q without season 2, want %q", dropped.Category, Finished)
+	}
+
+	if _, err := s.ApplyRefresh(ctx(), show.ID, whole); err != nil {
+		t.Fatalf("refreshing with season 2 back: %v", err)
+	}
+	if detail, err = s.Detail(ctx(), show.ID); err != nil {
+		t.Fatalf("re-reading detail: %v", err)
+	}
+	second := detail.Seasons[1]
+	if second.TotalCount() != 3 || second.WatchedCount() != 1 || !second.Episodes[0].Watched {
+		t.Errorf("season 2 reads %d / %d watched, want the one mark of three back",
+			second.WatchedCount(), second.TotalCount())
 	}
 }
 
@@ -982,7 +1022,7 @@ func TestARefreshReportingNoSeasonsChangesNothing(t *testing.T) {
 }
 
 // A season TMDB lists with no episodes - announced but unaired - is a real
-// state, so anything stored under it goes. Distinct from the whole-show case
+// state, so anything unwatched under it goes. Distinct from the whole-show case
 // above, where an empty answer means the fetch failed to say anything.
 func TestASeasonReportedWithNoEpisodesLosesItsStoredOnes(t *testing.T) {
 	s := testStore(t)
