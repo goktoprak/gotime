@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -161,33 +162,121 @@ func tmdbStatusIsAiring(tmdbStatus string) bool {
 	return false
 }
 
-// deriveCategory applies the category rules to one show's counts.
+// deriveCategory applies the category rules to one loaded show.
 //
+//   - no episodes stored -> the category it already has
 //   - no episodes watched yet -> Watchlist
 //   - some episodes watched, but not all -> Watching
 //   - all episodes watched:
 //   - TMDB production status still airing/upcoming -> Ongoing
 //   - TMDB production status ended/canceled        -> Finished
 //
-// A show previously Ongoing or Finished that gains new unwatched episodes
-// (a new season dropped) falls back to Watching on its own, since the rules
-// above already produce that result.
+// No episode data at all is not a category. A refresh that hasn't filled the
+// seasons in yet must leave the show where it was.
 //
-// `total` and `watched` exclude specials - see recomputeCategory, which is
-// also where a show with no episode data at all is dealt with. That case
-// stops there and never reaches this function, so there is no answer here
-// meaning "decide nothing".
-func deriveCategory(total, watched int64, tmdbStatus string) Category {
+// An episode that has not aired counts like any other, so a show in the middle
+// of a season stays in Watching. A show previously Ongoing or Finished that
+// gains new unwatched episodes (a new season dropped) falls back to Watching on
+// its own, since the rules above already produce that result.
+//
+// Specials (season 0) are excluded from the counts entirely. TMDB files a
+// large and unstable set of shorts, recaps and clips under season 0, so
+// counting them would hold shows in Watching indefinitely and reclassify
+// them whenever TMDB adds one. They are still stored, shown and
+// individually markable - they just don't decide the category.
+func deriveCategory(show ShowDetail) Category {
+	var total, watched int
+	for _, season := range show.Seasons {
+		if season.SeasonNumber != 0 {
+			total += season.TotalCount()
+			watched += season.WatchedCount()
+		}
+	}
+
 	switch {
+	case total == 0:
+		return show.Category
 	case watched == 0:
 		return Watchlist
 	case watched < total:
 		return Watching
-	case tmdbStatusIsAiring(tmdbStatus):
+	case tmdbStatusIsAiring(show.TMDBStatus):
 		return Ongoing
 	default:
 		return Finished
 	}
+}
+
+// hasAired reports whether an episode can have been watched as of today, a date
+// in the form TMDB writes them, which compares as text. A season or show mark
+// passes over the episodes that have not aired: marked early, they would never
+// show up as unwatched.
+//
+// An episode with no date is one still to come while the show is airing, and
+// otherwise an old one TMDB has no date for.
+func hasAired(show Show, episode Episode, today string) bool {
+	if episode.AirDate == "" {
+		return !tmdbStatusIsAiring(show.TMDBStatus)
+	}
+	return episode.AirDate <= today
+}
+
+// reconcile decides how far to believe a fetched show, given the seasons
+// stored for it. It returns the ids of the episodes and seasons to remove, or
+// an error if the answer must not be stored at all.
+//
+//   - a season that counts episodes but lists none -> the answer is refused
+//   - no seasons at all                            -> nothing is removed
+//   - an episode TMDB no longer lists              -> removed, unless watched
+//   - a season TMDB no longer lists                -> removed, unless one of
+//     its episodes is watched
+//
+// A watched episode stays because its mark could not be got back, and TMDB can
+// drop a season and restore it later. It cannot hold the show back, since it
+// counts as watched too. An unwatched one would, forever, so that one goes.
+// Unticking a kept episode and refreshing again removes it.
+//
+// Specials (season 0) follow the same rules as any other season: they are
+// excluded from the category, not from the data.
+//
+// Nothing else judges an answer: the client passes on what TMDB said, and
+// writeSeasons applies what this returns. A new show is judged the same way and
+// simply has nothing stored.
+func reconcile(stored []SeasonDetail, fetched *FetchedShow) (removeEpisodes, removeSeasons []int64, err error) {
+	// No seasons at all reads as a bad answer, not as an instruction to empty
+	// the show. Nothing here can tell one from the other, so the reading that
+	// keeps data wins.
+	if len(fetched.Seasons) == 0 {
+		return nil, nil, nil
+	}
+
+	// Season number -> the episode numbers TMDB lists in it.
+	reported := map[int64]map[int64]bool{}
+	for _, season := range fetched.Seasons {
+		// No episodes and a count of zero is a real state: announced but
+		// unaired. With a count it is TMDB contradicting itself, and believing
+		// it would remove every unwatched episode in there.
+		if season.EpisodeCount > 0 && len(season.Episodes) == 0 {
+			return nil, nil, fmt.Errorf("season %d: %w", season.Number, errSeasonEmpty)
+		}
+		reported[season.Number] = map[int64]bool{}
+		for _, episode := range season.Episodes {
+			reported[season.Number][episode.Number] = true
+		}
+	}
+
+	for _, season := range stored {
+		episodes, listed := reported[season.SeasonNumber]
+		for _, episode := range season.Episodes {
+			if !episode.Watched && !episodes[episode.EpisodeNumber] {
+				removeEpisodes = append(removeEpisodes, episode.ID)
+			}
+		}
+		if !listed && season.WatchedCount() == 0 {
+			removeSeasons = append(removeSeasons, season.ID)
+		}
+	}
+	return removeEpisodes, removeSeasons, nil
 }
 
 // maskAPIKey builds the display version of an API key: all but the last four

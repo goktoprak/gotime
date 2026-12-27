@@ -73,6 +73,9 @@ type FetchedShow struct {
 	Seasons      []FetchedSeason
 }
 
+// FetchedSeason is a season as TMDB reported it, believable or not. It can
+// count episodes and still hold none, when the season's own page was missing or
+// listed none. reconcile judges that, not the client.
 type FetchedSeason struct {
 	Number       int64
 	Name         string
@@ -228,18 +231,12 @@ func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*Fet
 		for i, summary := range batch {
 			// A season TMDB lists but has no page for yet - one announced
 			// before any episodes exist - is missing from the answer. It is
-			// still tracked, just with no episodes.
+			// still reported, just with no episodes.
 			var season tmdbSeason
 			if page, ok := answer[names[i]]; ok {
 				if err := json.Unmarshal(page, &season); err != nil {
 					return nil, fmt.Errorf("%w: response could not be read: %w", errTMDB, err)
 				}
-			}
-			// Unless the summary counts episodes: then an empty season is a
-			// fault, and a refresh that believed it would delete every
-			// unwatched episode in there.
-			if summary.EpisodeCount > 0 && len(season.Episodes) == 0 {
-				return nil, fmt.Errorf("season %d: %w", summary.SeasonNumber, errSeasonEmpty)
 			}
 			episodes := make([]FetchedEpisode, len(season.Episodes))
 			for j, e := range season.Episodes {
@@ -256,9 +253,10 @@ func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*Fet
 	return fetched, nil
 }
 
-// errTMDB marks every failure that came from talking to TMDB. refreshOne
-// reads the database, calls TMDB, then writes the database, so its caller
-// needs to know which half of that failed before it picks a message.
+// errTMDB marks every failure that is TMDB's doing: a request that failed, or
+// an answer reconcile refused. An add or a refresh reads the database, calls
+// TMDB, then writes the database, so its handler needs to know whose failure it
+// was before it picks a message.
 var errTMDB = errors.New("tmdb")
 
 // errSeasonEmpty is TMDB contradicting itself: the show counts episodes for a

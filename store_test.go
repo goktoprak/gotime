@@ -10,7 +10,8 @@ import (
 )
 
 // Every one of these runs against a real database file, which is the
-// point: the rules live in SQL as much as in Go.
+// point: model_test.go covers the rules on plain values, and what is left to
+// prove here is that the stored rows follow them.
 
 func testStore(t *testing.T) *Store {
 	t.Helper()
@@ -61,28 +62,6 @@ func addSeason(t *testing.T, s *Store, showID, number int64, episodes int) int64
 	return seasonID
 }
 
-// watch marks the first `count` episodes of a season watched.
-func watch(t *testing.T, s *Store, seasonID int64, count int) {
-	t.Helper()
-	if _, err := s.db.Exec(
-		`UPDATE episodes SET watched = 1, watched_at = '2024-01-01T00:00:00Z'
-		 WHERE id IN (SELECT id FROM episodes WHERE season_id = ?
-		              ORDER BY tmdb_episode_number LIMIT ?)`, seasonID, count); err != nil {
-		t.Fatalf("marking watched: %v", err)
-	}
-}
-
-// recompute runs the category rules outside any mutation, the way a
-// mutation would.
-func recompute(t *testing.T, s *Store, showID int64) {
-	t.Helper()
-	if err := s.inTx(ctx(), func(tx *sql.Tx) error {
-		return recomputeCategory(ctx(), tx, showID)
-	}); err != nil {
-		t.Fatalf("recomputing: %v", err)
-	}
-}
-
 func categoryOf(t *testing.T, s *Store, showID int64) Category {
 	t.Helper()
 	show, err := s.Show(ctx(), showID)
@@ -117,6 +96,9 @@ func episodeIDs(t *testing.T, s *Store, seasonID int64) []int64 {
 			t.Fatalf("reading episode id: %v", err)
 		}
 		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading season: %v", err)
 	}
 	return ids
 }
@@ -178,117 +160,21 @@ func numberedSeason(number int64, episodeNumbers ...int64) FetchedSeason {
 	return season
 }
 
-// ---------- category derivation ----------
-
-func TestNoEpisodesAtAllLeavesTheCategoryAlone(t *testing.T) {
-	// Guards the deliberate no-op: a refresh that hasn't repopulated
-	// seasons yet must not reclassify the show off missing data. The guard
-	// lives in recomputeCategory, and this is the only test of it -
-	// deriveCategory has no say in the matter and never sees the case.
-	s := testStore(t)
-	showID := seedShow(t, s, "Ended", Finished)
-
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Finished {
-		t.Errorf("category = %q, want %q", got, Finished)
-	}
-}
-
-func TestEpisodesButNoneWatchedIsWatchlist(t *testing.T) {
-	s := testStore(t)
-	showID := seedShow(t, s, "Returning Series", Watching)
-	addSeason(t, s, showID, 1, 3)
-
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Watchlist {
-		t.Errorf("category = %q, want %q", got, Watchlist)
-	}
-}
-
-func TestSomeButNotAllWatchedIsWatching(t *testing.T) {
-	s := testStore(t)
-	showID := seedShow(t, s, "Returning Series", Watchlist)
-	seasonID := addSeason(t, s, showID, 1, 3)
-	watch(t, s, seasonID, 1)
-
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Watching {
-		t.Errorf("category = %q, want %q", got, Watching)
-	}
-}
-
-func TestAllWatchedWhileStillAiringIsOngoing(t *testing.T) {
-	s := testStore(t)
-	showID := seedShow(t, s, "Returning Series", Watching)
-	seasonID := addSeason(t, s, showID, 1, 2)
-	watch(t, s, seasonID, 2)
-
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Ongoing {
-		t.Errorf("category = %q, want %q", got, Ongoing)
-	}
-}
-
-func TestAllWatchedOnceEndedIsFinished(t *testing.T) {
-	s := testStore(t)
-	showID := seedShow(t, s, "Ended", Watching)
-	seasonID := addSeason(t, s, showID, 1, 2)
-	watch(t, s, seasonID, 2)
-
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Finished {
-		t.Errorf("category = %q, want %q", got, Finished)
-	}
-}
+// ---------- marking watched ----------
 
 func TestAllWatchedWithUnknownTMDBStatusIsFinished(t *testing.T) {
 	// tmdb_status is nullable; a missing status must not be treated as
 	// still airing.
 	s := testStore(t)
 	showID := seedShow(t, s, "", Watching)
-	seasonID := addSeason(t, s, showID, 1, 1)
-	watch(t, s, seasonID, 1)
+	addSeason(t, s, showID, 1, 1)
 
-	recompute(t, s, showID)
+	if _, err := s.MarkShow(ctx(), showID); err != nil {
+		t.Fatalf("marking show: %v", err)
+	}
 
 	if got := categoryOf(t, s, showID); got != Finished {
 		t.Errorf("category = %q, want %q", got, Finished)
-	}
-}
-
-func TestUnwatchedSpecialsDoNotHoldAShowBack(t *testing.T) {
-	// Season 0 is excluded from the counts, so every regular episode being
-	// watched is enough to finish the show.
-	s := testStore(t)
-	showID := seedShow(t, s, "Ended", Watching)
-	addSeason(t, s, showID, 0, 5)
-	seasonID := addSeason(t, s, showID, 1, 2)
-	watch(t, s, seasonID, 2)
-
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Finished {
-		t.Errorf("category = %q, want %q", got, Finished)
-	}
-}
-
-func TestWatchingOnlySpecialsDoesNotStartTheShow(t *testing.T) {
-	// The mirror image: specials count for nothing in either direction.
-	s := testStore(t)
-	showID := seedShow(t, s, "Ended", Watchlist)
-	specials := addSeason(t, s, showID, 0, 3)
-	addSeason(t, s, showID, 1, 2)
-	watch(t, s, specials, 3)
-
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Watchlist {
-		t.Errorf("category = %q, want %q", got, Watchlist)
 	}
 }
 
@@ -312,31 +198,6 @@ func TestUnwatchingEverythingReturnsToWatchlist(t *testing.T) {
 		t.Errorf("after unwatching, category = %q, want %q", got, Watchlist)
 	}
 }
-
-func TestANewEpisodeDropsAnOngoingShowBackToWatching(t *testing.T) {
-	// The behaviour the README promises after a metadata refresh.
-	s := testStore(t)
-	showID := seedShow(t, s, "Returning Series", Watching)
-	seasonID := addSeason(t, s, showID, 1, 2)
-	watch(t, s, seasonID, 2)
-	recompute(t, s, showID)
-	if got := categoryOf(t, s, showID); got != Ongoing {
-		t.Fatalf("category = %q, want %q", got, Ongoing)
-	}
-
-	if _, err := s.db.Exec(
-		`INSERT INTO episodes (season_id, tmdb_episode_number, watched) VALUES (?, 3, 0)`,
-		seasonID); err != nil {
-		t.Fatalf("adding episode: %v", err)
-	}
-	recompute(t, s, showID)
-
-	if got := categoryOf(t, s, showID); got != Watching {
-		t.Errorf("category = %q, want %q", got, Watching)
-	}
-}
-
-// ---------- marking watched ----------
 
 func TestWatchingAndUnwatchingAnEpisodeRecomputesTheCategory(t *testing.T) {
 	s := testStore(t)
@@ -501,6 +362,23 @@ func TestMarkingASeasonLeavesOtherSeasonsAlone(t *testing.T) {
 	}
 }
 
+func TestMarkingAShowIncludesItsSpecials(t *testing.T) {
+	s := testStore(t)
+	showID := seedShow(t, s, "Ended", Watchlist)
+	specials := addSeason(t, s, showID, 0, 2)
+	addSeason(t, s, showID, 1, 2)
+
+	if _, err := s.MarkShow(ctx(), showID); err != nil {
+		t.Fatalf("marking show: %v", err)
+	}
+
+	for i, id := range episodeIDs(t, s, specials) {
+		if watchedAtOf(t, s, id) == "" {
+			t.Errorf("special %d was not marked", i+1)
+		}
+	}
+}
+
 // Regression: marking a season half-way through its run also marked the
 // episodes still to come, which then never showed up as unwatched. TMDB lists
 // many of those before they have a date.
@@ -547,10 +425,9 @@ func TestMarkingAnUnknownSeasonIsNotFound(t *testing.T) {
 	}
 }
 
-// The third of the trio. MarkShow's check is the one with nothing under it
-// to catch the counts, so without it an unknown id falls through to the
-// recompute and surfaces as a raw sql.ErrNoRows - which is not
-// errNotFound, and the handler renders as a 500 rather than a 404.
+// The third of the trio. MarkShow has no lookup of its own: the answer comes
+// from loading the show, and any other error there would reach the page as a
+// 500 rather than a 404.
 func TestMarkingAnUnknownShowIsNotFound(t *testing.T) {
 	s := testStore(t)
 	_, err := s.MarkShow(ctx(), 999)
@@ -689,9 +566,7 @@ func TestDetailDuringARefreshKeepsEpisodesUnderTheirOwnSeason(t *testing.T) {
 	// refresh is always waiting to commit between two of Detail's queries.
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			select {
 			case <-stop:
@@ -708,7 +583,7 @@ func TestDetailDuringARefreshKeepsEpisodesUnderTheirOwnSeason(t *testing.T) {
 				}
 			}
 		}
-	}()
+	})
 	// Deferred, so a failed read stops the refreshes too, before the
 	// database closes under them.
 	defer wg.Wait()
@@ -998,17 +873,22 @@ func TestARefreshReportingNoSeasonsChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("inserting: %v", err)
 	}
-	if _, err := s.MarkShow(ctx(), show.ID); err != nil {
-		t.Fatalf("marking watched: %v", err)
+	detail, err := s.Detail(ctx(), show.ID)
+	if err != nil {
+		t.Fatalf("reading detail: %v", err)
+	}
+	// Season 2 stays unwatched: a watched episode survives every refresh, so
+	// only unwatched ones can show that this answer removed nothing.
+	if _, err := s.MarkSeason(ctx(), detail.Seasons[0].ID); err != nil {
+		t.Fatalf("marking season 1: %v", err)
 	}
 
 	if _, err := s.ApplyRefresh(ctx(), show.ID, fetched("Ended")); err != nil {
 		t.Fatalf("refreshing: %v", err)
 	}
 
-	detail, err := s.Detail(ctx(), show.ID)
-	if err != nil {
-		t.Fatalf("reading detail: %v", err)
+	if detail, err = s.Detail(ctx(), show.ID); err != nil {
+		t.Fatalf("re-reading detail: %v", err)
 	}
 	if len(detail.Seasons) != 2 {
 		t.Errorf("got %d seasons, want 2 - nothing should have been removed", len(detail.Seasons))
@@ -1016,8 +896,8 @@ func TestARefreshReportingNoSeasonsChangesNothing(t *testing.T) {
 	if got := countEpisodes(t, s, show.ID); got != 4 {
 		t.Errorf("%d episode rows survive, want 4", got)
 	}
-	if detail.Category != Finished {
-		t.Errorf("category = %q, want %q", detail.Category, Finished)
+	if detail.Category != Watching {
+		t.Errorf("category = %q, want %q", detail.Category, Watching)
 	}
 }
 
@@ -1048,27 +928,37 @@ func TestASeasonReportedWithNoEpisodesLosesItsStoredOnes(t *testing.T) {
 	}
 }
 
-// Reconciling names every reported episode as a bound parameter, so the
-// widest season has to stay under SQLite's per-statement ceiling of 32766.
-// The longest season TMDB lists is orders of magnitude below that; this pins
-// that the mechanism holds well past any real one.
-func TestARefreshReconcilesALargeSeason(t *testing.T) {
+// The show's own row is written before the answer is judged, so a refusal has
+// to take that write back as well.
+func TestARefusedRefreshWritesNothing(t *testing.T) {
 	s := testStore(t)
-	show, err := s.InsertShow(ctx(), fetched("Ended", fetchedSeason(1, 250)))
+	before, err := s.InsertShow(ctx(), fetched("Ended", fetchedSeason(1, 2)))
 	if err != nil {
 		t.Fatalf("inserting: %v", err)
 	}
 
-	if _, err := s.ApplyRefresh(ctx(), show.ID, fetched("Ended", fetchedSeason(1, 249))); err != nil {
-		t.Fatalf("refreshing: %v", err)
+	answer := fetched("Returning Series", FetchedSeason{Number: 1, EpisodeCount: 2})
+	answer.Name = "Renamed"
+	if _, err := s.ApplyRefresh(ctx(), before.ID, answer); !errors.Is(err, errSeasonEmpty) {
+		t.Fatalf("err = %v, want %v", err, errSeasonEmpty)
 	}
 
-	detail, err := s.Detail(ctx(), show.ID)
+	after, err := s.Show(ctx(), before.ID)
 	if err != nil {
-		t.Fatalf("reading detail: %v", err)
+		t.Fatalf("reading show: %v", err)
 	}
-	if got := detail.Seasons[0].TotalCount(); got != 249 {
-		t.Errorf("season has %d episodes, want 249", got)
+	if after != before {
+		t.Errorf("show = %+v, want it unchanged: %+v", after, before)
+	}
+}
+
+// Regression: refreshing a show deleted while TMDB was answering failed on a
+// foreign key, which the page reported as a server fault, not a missing show.
+func TestARefreshOfADeletedShowIsNotFound(t *testing.T) {
+	s := testStore(t)
+	_, err := s.ApplyRefresh(ctx(), 999, fetched("Ended", fetchedSeason(1, 2)))
+	if !errors.Is(err, errNotFound) {
+		t.Errorf("err = %v, want not found", err)
 	}
 }
 

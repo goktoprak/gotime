@@ -457,27 +457,52 @@ func TestAFailedMarkDoesNotShowTheDatabaseError(t *testing.T) {
 		t.Fatal("marking a show should fail with the database closed")
 	}
 
-	// htmx is told to reload, and the message waits in the cookie for that.
-	// Read from the cookie here, since no page that needs the database loads.
-	rec := post(t, handler, path, true, nil)
-	if got := rec.Header().Get("HX-Refresh"); got != "true" {
-		t.Errorf("HX-Refresh = %q, want true", got)
+	for _, htmx := range []bool{true, false} {
+		rec := post(t, handler, path, htmx, nil)
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("htmx %v: status = %d, want %d", htmx, rec.Code, http.StatusInternalServerError)
+		}
+		if strings.Contains(rec.Body.String(), dbErr.Error()) {
+			t.Errorf("htmx %v: the answer shows the database error: %s", htmx, rec.Body)
+		}
+		// A message in a cookie would turn up on some later page.
+		if cookies := rec.Result().Cookies(); len(cookies) > 0 {
+			t.Errorf("htmx %v: the answer sets a cookie: %v", htmx, cookies)
+		}
 	}
-	reload := httptest.NewRequest(http.MethodGet, "/", nil)
-	for _, c := range rec.Result().Cookies() {
-		reload.AddCookie(c)
-	}
-	flash := takeFlash(httptest.NewRecorder(), reload)
-	if flash.Tone != "error" || flash.Text == "" || strings.Contains(flash.Text, dbErr.Error()) {
-		t.Errorf("flash = %+v, want an error message without %q", flash, dbErr)
-	}
+}
 
-	rec = post(t, handler, path, false, nil)
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+// A page left open can still show something deleted on another device. Marking
+// it must be an error, since that is what makes the page's script reload.
+func TestMarkingSomethingThatNoLongerExistsIsNotFound(t *testing.T) {
+	_, handler := testApp(t)
+
+	for _, path := range []string{
+		"/episodes/999/toggle",
+		"/seasons/999/mark-watched",
+		"/shows/999/mark-watched",
+	} {
+		for _, htmx := range []bool{true, false} {
+			rec := post(t, handler, path, htmx, ticked)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s, htmx %v: status = %d, want %d", path, htmx, rec.Code, http.StatusNotFound)
+			}
+		}
 	}
-	if strings.Contains(rec.Body.String(), dbErr.Error()) {
-		t.Errorf("the error page shows the database error: %s", rec.Body.String())
+}
+
+// The script is all that recovers from a failed mark. Without it, a box stays
+// ticked that was never saved.
+func TestTheShowPageListensForFailedMarks(t *testing.T) {
+	app, handler := testApp(t)
+	show := seedFullShow(t, app)
+
+	page := get(t, handler, "/show/"+itoa(show.ID)).Body.String()
+	// An error answer, and no answer at all.
+	for _, event := range []string{"htmx:responseError", "htmx:sendError"} {
+		if !strings.Contains(page, event) {
+			t.Errorf("the show page does not listen for %s", event)
+		}
 	}
 }
 
@@ -491,6 +516,49 @@ func TestAddingAShowWithoutAnAPIKeyExplainsItself(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "No TMDB API key set") {
 		t.Error("the page should say what is missing")
+	}
+}
+
+// Each refresh is answered on the page its button is on.
+func TestRefreshingWithoutAnAPIKeyExplainsItself(t *testing.T) {
+	app, handler := testApp(t)
+	show := seedFullShow(t, app)
+
+	for path, page := range map[string]string{
+		"/shows/" + itoa(show.ID) + "/refresh": "/show/" + itoa(show.ID),
+		"/shows/refresh-all":                   "/settings",
+	} {
+		rec := post(t, handler, path, false, nil)
+		if got := rec.Header().Get("Location"); got != page {
+			t.Fatalf("%s: redirected to %q, want %q", path, got, page)
+		}
+		if !strings.Contains(flashPage(t, handler, rec), "No TMDB API key set.") {
+			t.Errorf("%s: the page should say what is missing", path)
+		}
+	}
+}
+
+// A database that fails is not TMDB's doing, and must not pass for an add or a
+// refresh that worked. Without the settings table the key cannot be read;
+// without the shows table it can, but not what comes next.
+func TestAddingAndRefreshingAllReportADatabaseFailure(t *testing.T) {
+	for _, path := range []string{"/add", "/shows/refresh-all"} {
+		for _, table := range []string{"settings", "shows"} {
+			t.Run(path+" without "+table, func(t *testing.T) {
+				app, handler := testApp(t)
+				if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
+					t.Fatalf("setting key: %v", err)
+				}
+				if _, err := app.store.db.Exec("DROP TABLE " + table); err != nil {
+					t.Fatalf("dropping %s: %v", table, err)
+				}
+
+				rec := post(t, handler, path, false, url.Values{"tmdb_id": {"1399"}})
+				if rec.Code != http.StatusInternalServerError {
+					t.Errorf("status = %d, want %d", rec.Code, http.StatusInternalServerError)
+				}
+			})
+		}
 	}
 }
 
@@ -560,7 +628,7 @@ func TestAddingAShowFetchesItAndLandsOnItsPage(t *testing.T) {
 }
 
 // TestAddingAShowSomeoneElseAddedFirstIsAConflictNotACrash covers the gap
-// between the handler's tracked check and its insert. The check happens
+// between the tracked check in App.track and its insert. The check happens
 // before a TMDB fetch that takes as long as it takes, so two adds of the
 // same show can both pass it; until the transaction asked for itself, the
 // second one hit the UNIQUE constraint and the user got a 500 for a case
@@ -572,8 +640,8 @@ func TestAddingAShowSomeoneElseAddedFirstIsAConflictNotACrash(t *testing.T) {
 	show := fullShow()
 	var raced sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The other add lands while this fetch is in flight - after the
-		// handler looked, before it wrote. Holding the fetch open is what
+		// The other add lands while this fetch is in flight - after
+		// App.track looked, before it wrote. Holding the fetch open is what
 		// makes the race a certainty instead of a coin toss.
 		raced.Do(func() {
 			if _, err := app.store.InsertShow(ctx(), show); err != nil {
@@ -616,7 +684,7 @@ func TestAddingAShowSomeoneElseAddedFirstIsAConflictNotACrash(t *testing.T) {
 	}
 }
 
-// The comment in addShow claims a failed fetch leaves no trace.
+// The comment in App.track claims a failed fetch leaves no trace.
 // Nothing checked it, and the cost of it being wrong is a TMDB id that can
 // never be added again.
 func TestAFailedFetchLeavesNothingTracked(t *testing.T) {
@@ -668,6 +736,49 @@ func TestAFailedFetchLeavesNothingTracked(t *testing.T) {
 	}
 	if list, err = app.store.ListShows(ctx()); err != nil || len(list) != 1 {
 		t.Fatalf("%d shows tracked after the retry, want 1 (err %v)", len(list), err)
+	}
+}
+
+// The fetch succeeds here and it is the store that refuses the answer, which
+// the add page has to report the way it reports a failed fetch.
+func TestAddingWhenASeasonComesBackEmptyLeavesNothingTracked(t *testing.T) {
+	var empty atomic.Bool
+	empty.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		show := fullShow()
+		if empty.Load() {
+			// Its three episodes are still counted.
+			show.Seasons[1].Episodes = nil
+		}
+		serveTMDB(w, r, show)
+	}))
+	t.Cleanup(server.Close)
+
+	app, handler := appWithTMDB(t, server)
+	if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
+		t.Fatalf("setting key: %v", err)
+	}
+
+	rec := post(t, handler, "/add", false, url.Values{"tmdb_id": {"1399"}})
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusBadGateway)
+	}
+	if !strings.Contains(rec.Body.String(), "TMDB is having trouble right now. Try again in a moment.") {
+		t.Errorf("the form should explain the upstream failure:\n%s", rec.Body)
+	}
+	list, err := app.store.ListShows(ctx())
+	if err != nil {
+		t.Fatalf("listing: %v", err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("%d shows tracked after a refused add, want 0", len(list))
+	}
+
+	// The id is still free once TMDB lists the episodes.
+	empty.Store(false)
+	rec = post(t, handler, "/add", false, url.Values{"tmdb_id": {"1399"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("re-adding: status = %d, want %d\n%s", rec.Code, http.StatusSeeOther, rec.Body)
 	}
 }
 
@@ -777,6 +888,23 @@ func TestRefreshingAnUnknownShowIsNotFound(t *testing.T) {
 	rec := post(t, handler, "/shows/999/refresh", false, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+}
+
+// An id that is not a number is refused before anything is looked up. Going on
+// from there would refresh show 0, and put a second page under the first.
+func TestRefreshingAnUnparseableIDIsNotFound(t *testing.T) {
+	app, handler := testApp(t)
+	if err := app.store.SetAPIKey(ctx(), "key"); err != nil {
+		t.Fatalf("setting key: %v", err)
+	}
+
+	rec := post(t, handler, "/shows/abc/refresh", false, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+	if got := strings.Count(rec.Body.String(), "doesn't exist"); got != 1 {
+		t.Errorf("the not-found page came %d times, want 1", got)
 	}
 }
 

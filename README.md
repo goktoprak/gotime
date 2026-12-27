@@ -187,9 +187,10 @@ beside it) and restart. A fresh empty database is created on boot.
 go test ./...
 ```
 
-The tests cover the category rules against a real SQLite file, the store's
-mutations, the TMDB client against a fake TMDB, every page and htmx fragment
-over `httptest`, and the schema compatibility described below.
+The tests cover the category, aired and refresh rules on plain values, the
+store's mutations against a real SQLite file, the TMDB client and the add and
+refresh steps against a fake TMDB, every page and htmx fragment over `httptest`,
+and the schema compatibility described below.
 
 ## Project layout
 
@@ -197,9 +198,10 @@ over `httptest`, and the schema compatibility described below.
 gotime/
 ├── main.go            -- flags, routes, server, shutdown
 ├── db.go              -- opening the database; schema and migrations
-├── model.go           -- the domain types and the category rules
+├── model.go           -- the domain types; the category, aired and refresh rules
 ├── store.go           -- every query; nothing here knows about HTTP or TMDB
 ├── tmdb.go            -- the TMDB client
+├── tracking.go        -- adding and refreshing shows: TMDB first, then the store
 ├── handlers.go        -- one handler per route
 ├── render.go          -- template loading, fragments, flash messages
 ├── templates/
@@ -244,9 +246,9 @@ season.
 
 **The client never decides a category.** Same as the original: the rules
 exclude specials and depend on the raw TMDB production status, so they live
-in one place — `deriveCategory` in `model.go`, called only from
-`recomputeCategory`, inside the same transaction as the mutation that
-triggered it.
+in one place — `deriveCategory` in `model.go`, called only from `changeShow` in
+`store.go`. Every add, refresh and mark goes through `changeShow`, which saves
+the category inside the same transaction.
 
 **One connection to SQLite.** This is a single-user app whose writes are all
 short, and a pool of one means a write can never meet "database is locked"

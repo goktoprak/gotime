@@ -5,12 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 )
 
 // Everything that reads or writes tracked shows, seasons, episodes and
-// categories. Nothing here calls TMDB: the handler fetches first and hands
+// categories. Nothing here calls TMDB: tracking.go fetches first and hands
 // the result in, which is what makes every operation testable against a
 // throwaway database file.
 type Store struct {
@@ -217,6 +216,39 @@ func (s *Store) DeleteShow(ctx context.Context, showID int64) error {
 	return err
 }
 
+// ---------- changing a show ----------
+
+// changeShow is the one path every change to a show goes through. change does
+// the writing and returns the id of the show, which an insert, a tick and a
+// season mark only learn on the way. The rest is the same for all of them, so
+// none can forget it: load the show as it now is, work out its category, save
+// that, and return the show.
+//
+// It all shares one transaction, so the category is derived from the rows just
+// written, the show returned is the one that was saved, and any error takes
+// everything back. That transaction holds the pool's only connection, so change
+// must use nothing but tx: a Store method would wait for it forever.
+func (s *Store) changeShow(ctx context.Context, change func(tx *sql.Tx) (showID int64, err error)) (ShowDetail, error) {
+	var detail ShowDetail
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		showID, err := change(tx)
+		if err != nil {
+			return err
+		}
+		if detail, err = loadDetail(ctx, tx, showID); err != nil {
+			return err
+		}
+		detail.Category = deriveCategory(detail)
+		_, err = tx.ExecContext(ctx,
+			`UPDATE shows SET category = ? WHERE id = ?`, string(detail.Category), showID)
+		return err
+	})
+	if err != nil {
+		return ShowDetail{}, err
+	}
+	return detail, nil
+}
+
 // ---------- writing fetched metadata ----------
 
 // InsertShow writes a brand new show together with every season and
@@ -224,9 +256,8 @@ func (s *Store) DeleteShow(ctx context.Context, showID int64) error {
 // show would be tracked but empty, and re-adding it would then conflict.
 func (s *Store) InsertShow(ctx context.Context, fetched *FetchedShow) (Show, error) {
 	stamp := now()
-	var show Show
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		// Ask again in here. The handler checked before fetching from
+	detail, err := s.changeShow(ctx, func(tx *sql.Tx) (int64, error) {
+		// Ask again in here. App.track checked before fetching from
 		// TMDB, which takes as long as it takes, so two adds of the same
 		// show can both come through that check; this one is inside the
 		// transaction doing the insert. Without it the UNIQUE constraint
@@ -236,10 +267,10 @@ func (s *Store) InsertShow(ctx context.Context, fetched *FetchedShow) (Show, err
 		err := tx.QueryRowContext(ctx,
 			`SELECT id FROM shows WHERE tmdb_id = ?`, fetched.TMDBID).Scan(&existing)
 		if err == nil {
-			return errAlreadyTracked
+			return 0, errAlreadyTracked
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return err
+			return 0, err
 		}
 
 		res, err := tx.ExecContext(ctx,
@@ -249,25 +280,15 @@ func (s *Store) InsertShow(ctx context.Context, fetched *FetchedShow) (Show, err
 			fetched.TMDBID, fetched.Name, null(fetched.Overview), null(fetched.PosterPath),
 			null(fetched.BackdropPath), null(fetched.TMDBStatus), string(Watchlist), stamp, stamp)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		showID, err := res.LastInsertId()
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if err := writeSeasons(ctx, tx, showID, fetched); err != nil {
-			return err
-		}
-		if err := recomputeCategory(ctx, tx, showID); err != nil {
-			return err
-		}
-		show, err = loadShow(ctx, tx, showID)
-		return err
+		return showID, writeSeasons(ctx, tx, showID, fetched)
 	})
-	if err != nil {
-		return Show{}, err
-	}
-	return show, nil
+	return detail.Show, err
 }
 
 // ApplyRefresh re-writes an existing show's metadata, seasons and episodes
@@ -275,8 +296,7 @@ func (s *Store) InsertShow(ctx context.Context, fetched *FetchedShow) (Show, err
 // marks survive, even on episodes TMDB has dropped; new episodes arrive
 // unwatched; dropped seasons and episodes that were not watched are removed.
 func (s *Store) ApplyRefresh(ctx context.Context, showID int64, fetched *FetchedShow) (Show, error) {
-	var show Show
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	detail, err := s.changeShow(ctx, func(tx *sql.Tx) (int64, error) {
 		_, err := tx.ExecContext(ctx,
 			`UPDATE shows SET name = ?, overview = ?, poster_path = ?, backdrop_path = ?,
 			                  tmdb_status = ?, last_refreshed_at = ?
@@ -284,33 +304,32 @@ func (s *Store) ApplyRefresh(ctx context.Context, showID int64, fetched *Fetched
 			fetched.Name, null(fetched.Overview), null(fetched.PosterPath),
 			null(fetched.BackdropPath), null(fetched.TMDBStatus), now(), showID)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if err := writeSeasons(ctx, tx, showID, fetched); err != nil {
-			return err
-		}
-		if err := reconcileSeasons(ctx, tx, showID, fetched); err != nil {
-			return err
-		}
-		if err := recomputeCategory(ctx, tx, showID); err != nil {
-			return err
-		}
-		show, err = loadShow(ctx, tx, showID)
-		return err
+		return showID, writeSeasons(ctx, tx, showID, fetched)
 	})
-	if err != nil {
-		return Show{}, err
-	}
-	return show, nil
+	return detail.Show, err
 }
 
-// writeSeasons upserts every season and its episodes. Specials (season 0)
-// are stored like any other season; they are only excluded when the
-// category is derived.
+// writeSeasons upserts every season and its episodes, then removes the stored
+// ones reconcile names. An answer reconcile refuses is an error, which rolls
+// the caller's transaction back. Specials (season 0) are stored like any other
+// season; they are only excluded when the category is derived.
 //
-// One statement per episode rather than a chunked multi-row insert: this
-// driver is in-process, so there is no round trip to save.
+// One statement per row rather than chunked multi-row ones: this driver is
+// in-process, so there is no round trip to save.
 func writeSeasons(ctx context.Context, tx *sql.Tx, showID int64, fetched *FetchedShow) error {
+	// Read through the transaction that deletes, so an episode ticked while
+	// TMDB was still answering counts as watched.
+	stored, err := loadDetail(ctx, tx, showID)
+	if err != nil {
+		return err
+	}
+	removeEpisodes, removeSeasons, err := reconcile(stored.Seasons, fetched)
+	if err != nil {
+		return err
+	}
+
 	upsertEpisode, err := tx.PrepareContext(ctx,
 		`INSERT INTO episodes (season_id, tmdb_episode_number, name, air_date, watched)
 		 VALUES (?, ?, ?, ?, 0)
@@ -341,282 +360,119 @@ func writeSeasons(ctx context.Context, tx *sql.Tx, showID int64, fetched *Fetche
 			}
 		}
 	}
-	return nil
-}
 
-// reconcileSeasons deletes the seasons and episodes TMDB no longer reports,
-// except the episodes marked watched. writeSeasons has already written
-// everything the fetch contained; this is the other half of making the stored
-// show match it, and the two together are what "refresh" means.
-//
-// Only a refresh reconciles. A brand new show has nothing to reconcile
-// against, so InsertShow simply doesn't call this - rather than passing
-// writeSeasons a flag that would make it mean two different things.
-//
-// A watched episode stays because its mark could not be got back, and TMDB can
-// drop a season and restore it later. It cannot hold the show back, since it
-// counts as watched too. An unwatched one would, forever, so that one goes.
-// Unticking a kept episode and refreshing again removes it.
-func reconcileSeasons(ctx context.Context, tx *sql.Tx, showID int64, fetched *FetchedShow) error {
-	// A fetch that reports no seasons at all is a bad answer, not an
-	// instruction to empty the show. Nothing here can tell one from the
-	// other, so the reading that keeps data wins.
-	if len(fetched.Seasons) == 0 {
-		return nil
-	}
-
-	// Dropped seasons first, so the per-season pass below only ever sees
-	// seasons TMDB reported. Specials (season 0) are reconciled by the same
-	// rule as any other season - they are excluded from the category, not from
-	// the data.
-	args := make([]any, 0, len(fetched.Seasons)+1)
-	args = append(args, showID)
-	for _, season := range fetched.Seasons {
-		args = append(args, season.Number)
-	}
-	dropped := `show_id = ? AND tmdb_season_number NOT IN (` + placeholders(len(fetched.Seasons)) + `)`
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM episodes
-		 WHERE watched = 0 AND season_id IN (SELECT id FROM seasons WHERE `+dropped+`)`,
-		args...); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM seasons
-		 WHERE `+dropped+` AND NOT EXISTS (SELECT 1 FROM episodes WHERE season_id = seasons.id)`,
-		args...); err != nil {
-		return err
-	}
-
-	// One statement per season rather than one big one, so the bound
-	// parameters are bounded by the largest season rather than by the whole
-	// show. SQLite's ceiling is 32766 per statement; the longest season TMDB
-	// lists is three orders of magnitude below that.
-	for _, season := range fetched.Seasons {
-		query := `DELETE FROM episodes
-		          WHERE watched = 0
-		            AND season_id = (SELECT id FROM seasons
-		                             WHERE show_id = ? AND tmdb_season_number = ?)`
-		args := []any{showID, season.Number}
-		// A season TMDB lists with no episodes yet - announced but unaired -
-		// is a real state, so everything unwatched under it goes. The branch
-		// is here because `NOT IN ()` is not valid SQL, not because the empty
-		// case means something different.
-		if len(season.Episodes) > 0 {
-			query += ` AND tmdb_episode_number NOT IN (` + placeholders(len(season.Episodes)) + `)`
-			for _, episode := range season.Episodes {
-				args = append(args, episode.Number)
-			}
+	for _, id := range removeEpisodes {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM episodes WHERE id = ?`, id); err != nil {
+			return err
 		}
-		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+	}
+	for _, id := range removeSeasons {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM seasons WHERE id = ?`, id); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// placeholders builds the "?, ?, ?" of an IN clause holding n values.
-func placeholders(n int) string {
-	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
 // ---------- marking watched ----------
 
 // SetEpisodeWatched sets one episode's watched flag to the value asked for,
 // rather than flipping whatever is stored: the page that asked may be out of
-// date. The mutation, the recompute and the read that describes them all
-// share a transaction, so the counts the recompute reads cannot be stale and
-// the Watch Update describes the rows this call wrote rather than whatever
-// the pool sees a moment later.
+// date. It does not ask whether the episode has aired: the user picked this one.
 func (s *Store) SetEpisodeWatched(ctx context.Context, episodeID int64, watched bool) (WatchUpdate, error) {
-	var update WatchUpdate
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	var seasonID int64
+	detail, err := s.changeShow(ctx, func(tx *sql.Tx) (showID int64, err error) {
 		// One lookup for both facts. The episode's season is needed to
 		// report the change and the season's show to recompute the
 		// category, and `season_id` is a foreign key, so the join can only
 		// drop a row the episode table does not have either.
-		var (
-			seasonID int64
-			showID   int64
-		)
-		err := tx.QueryRowContext(ctx,
+		err = tx.QueryRowContext(ctx,
 			`SELECT e.season_id, s.show_id
 			 FROM episodes e JOIN seasons s ON e.season_id = s.id
 			 WHERE e.id = ?`, episodeID).Scan(&seasonID, &showID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return errNotFound
+			return 0, errNotFound
 		}
 		if err != nil {
-			return err
+			return 0, err
 		}
-
-		// Unwatching clears the timestamp: an unwatched episode has no
-		// watch time.
-		var watchedAt any
-		if watched {
-			watchedAt = now()
-		}
-		// `AND watched != ?` keeps the original watch time on an episode that
-		// was already marked, the same rule as in MarkSeason.
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE episodes SET watched = ?, watched_at = ?
-			 WHERE id = ? AND watched != ?`,
-			watched, watchedAt, episodeID, watched); err != nil {
-			return err
-		}
-		if err := recomputeCategory(ctx, tx, showID); err != nil {
-			return err
-		}
-		update, err = oneSeasonUpdate(ctx, tx, showID, seasonID)
-		return err
+		return showID, setWatched(ctx, tx, watched, episodeID)
 	})
-	if err != nil {
-		return WatchUpdate{}, err
-	}
-	return update, nil
+	return WatchUpdate{Show: detail.Show, Seasons: onlySeason(detail.Seasons, seasonID)}, err
 }
-
-// aired is the SQL condition for an episode that can have been watched. Its
-// parameter is whether the show is still airing: an episode with no date is
-// then one still to come, and otherwise an old one TMDB has no date for.
-const aired = `(air_date <= date('now') OR (air_date IS NULL AND NOT ?))`
 
 // MarkSeason marks every aired episode of one season watched.
 func (s *Store) MarkSeason(ctx context.Context, seasonID int64) (WatchUpdate, error) {
-	var update WatchUpdate
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		// Resolve the season first: an unknown id has to become a not-found
-		// here, because nothing below reports one. The UPDATE matches no
-		// rows without complaining, and the recompute is a no-op on a show
-		// with no episodes.
-		var showID int64
-		err := tx.QueryRowContext(ctx,
+	detail, err := s.changeShow(ctx, func(tx *sql.Tx) (showID int64, err error) {
+		err = tx.QueryRowContext(ctx,
 			`SELECT show_id FROM seasons WHERE id = ?`, seasonID).Scan(&showID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return errNotFound
+			return 0, errNotFound
 		}
 		if err != nil {
-			return err
+			return 0, err
 		}
-		show, err := loadShow(ctx, tx, showID)
+		stored, err := loadDetail(ctx, tx, showID)
 		if err != nil {
-			return err
+			return 0, err
 		}
-
-		// `AND watched = 0` keeps the original watch time on episodes that
-		// were already marked: re-marking a season must not rewrite history.
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE episodes SET watched = 1, watched_at = ?
-			 WHERE season_id = ? AND watched = 0 AND `+aired,
-			now(), seasonID, tmdbStatusIsAiring(show.TMDBStatus)); err != nil {
-			return err
-		}
-		if err := recomputeCategory(ctx, tx, showID); err != nil {
-			return err
-		}
-		update, err = oneSeasonUpdate(ctx, tx, showID, seasonID)
-		return err
+		return showID, markAired(ctx, tx, stored.Show, onlySeason(stored.Seasons, seasonID))
 	})
-	if err != nil {
-		return WatchUpdate{}, err
-	}
-	return update, nil
+	return WatchUpdate{Show: detail.Show, Seasons: onlySeason(detail.Seasons, seasonID)}, err
 }
 
 // MarkShow marks every aired episode of every season watched, specials
 // included - the user asked for all of them.
 func (s *Store) MarkShow(ctx context.Context, showID int64) (WatchUpdate, error) {
-	var update WatchUpdate
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		// Same reason as MarkSeason: not-found before mutating anything.
-		// The check now reads through the transaction that does the
-		// mutating, so it cannot be answered by a row the update no longer
-		// sees.
-		show, err := loadShow(ctx, tx, showID)
+	detail, err := s.changeShow(ctx, func(tx *sql.Tx) (int64, error) {
+		stored, err := loadDetail(ctx, tx, showID)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE episodes SET watched = 1, watched_at = ?
-			 WHERE season_id IN (SELECT id FROM seasons WHERE show_id = ?)
-			   AND watched = 0 AND `+aired,
-			now(), showID, tmdbStatusIsAiring(show.TMDBStatus)); err != nil {
-			return err
-		}
-		if err := recomputeCategory(ctx, tx, showID); err != nil {
-			return err
-		}
-		// Every season was touched, so the whole show is the answer, and
-		// loadDetail is already exactly that shape. Read again rather than
-		// reusing the pre-flight row: the recompute above may have moved
-		// the category.
-		detail, err := loadDetail(ctx, tx, showID)
-		if err != nil {
-			return err
-		}
-		update = WatchUpdate{Show: detail.Show, Seasons: detail.Seasons}
-		return nil
+		return showID, markAired(ctx, tx, stored.Show, stored.Seasons)
 	})
-	if err != nil {
-		return WatchUpdate{}, err
-	}
-	return update, nil
+	return WatchUpdate{Show: detail.Show, Seasons: detail.Seasons}, err
 }
 
-// oneSeasonUpdate is the answer for a mutation that touched a single
-// season, which is two of the three. Runs on the mutation's transaction.
-func oneSeasonUpdate(ctx context.Context, q queryer, showID, seasonID int64) (WatchUpdate, error) {
-	detail, err := loadDetail(ctx, q, showID)
-	if err != nil {
-		return WatchUpdate{}, err
-	}
-	seasons := slices.DeleteFunc(detail.Seasons, func(season SeasonDetail) bool { return season.ID != seasonID })
-	return WatchUpdate{Show: detail.Show, Seasons: seasons}, nil
+// onlySeason narrows a show's seasons to the one a tick or a season mark is
+// about.
+func onlySeason(seasons []SeasonDetail, seasonID int64) []SeasonDetail {
+	return slices.DeleteFunc(seasons, func(season SeasonDetail) bool { return season.ID != seasonID })
 }
 
-// recomputeCategory recomputes and persists a show's category. Called after
-// marking episodes and after refreshing metadata, where new episodes may
-// appear.
-//
-// Specials (season 0) are excluded from the counts entirely. TMDB files a
-// large and unstable set of shorts, recaps and clips under season 0, so
-// counting them would hold shows in Watching indefinitely and reclassify
-// them whenever TMDB adds one. They are still stored, shown and
-// individually markable - they just don't decide the category.
-//
-// Takes the transaction rather than the pool so it runs alongside the
-// mutation that triggered it; otherwise the counts it reads could be stale
-// by the time it writes.
-func recomputeCategory(ctx context.Context, tx *sql.Tx, showID int64) error {
-	// One pass for both counts: they differ only by the watched filter.
-	var total, watched int64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT COUNT(*), COALESCE(SUM(e.watched), 0) FROM episodes e
-		 JOIN seasons s ON e.season_id = s.id
-		 WHERE s.show_id = ? AND s.tmdb_season_number != 0`, showID).
-		Scan(&total, &watched); err != nil {
-		return err
+// markAired marks every episode of these seasons that has aired as of today,
+// in UTC.
+func markAired(ctx context.Context, tx *sql.Tx, show Show, seasons []SeasonDetail) error {
+	today := time.Now().UTC().Format(time.DateOnly)
+	var aired []int64
+	for _, season := range seasons {
+		for _, episode := range season.Episodes {
+			if hasAired(show, episode, today) {
+				aired = append(aired, episode.ID)
+			}
+		}
 	}
+	return setWatched(ctx, tx, true, aired...)
+}
 
-	// No episode data at all is not a category. A refresh that hasn't
-	// repopulated seasons yet must leave the show where it was, and leaving
-	// it alone here costs neither a read of the column nor a write of the
-	// value back over itself.
-	if total == 0 {
-		return nil
+// setWatched stores the same mark, made at the same moment, on every episode
+// given. `AND watched != ?` passes over the episodes that already have it, which
+// keeps their original watch time: marking again must not rewrite history.
+func setWatched(ctx context.Context, tx *sql.Tx, watched bool, episodeIDs ...int64) error {
+	// Unwatching clears the timestamp: an unwatched episode has no watch time.
+	var watchedAt any
+	if watched {
+		watchedAt = now()
 	}
-
-	var tmdbStatus sql.NullString
-	if err := tx.QueryRowContext(ctx,
-		`SELECT tmdb_status FROM shows WHERE id = ?`, showID).
-		Scan(&tmdbStatus); err != nil {
-		return err
+	for _, id := range episodeIDs {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE episodes SET watched = ?, watched_at = ?
+			 WHERE id = ? AND watched != ?`,
+			watched, watchedAt, id, watched); err != nil {
+			return err
+		}
 	}
-
-	category := deriveCategory(total, watched, tmdbStatus.String)
-	_, err := tx.ExecContext(ctx,
-		`UPDATE shows SET category = ? WHERE id = ?`, string(category), showID)
-	return err
+	return nil
 }
 
 // ---------- plumbing ----------

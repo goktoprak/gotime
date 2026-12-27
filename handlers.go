@@ -10,16 +10,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
-// refreshConcurrency is how many shows refresh-all works on at once. A show
-// makes one TMDB request at a time, so this is as many as the client lets
-// through together. More would only queue there.
-const refreshConcurrency = maxInFlight
-
-// App is the HTTP layer: it extracts arguments, calls one store operation,
+// App is the store and the TMDB client, and the HTTP layer over them: a
+// handler extracts arguments, calls the store or an operation in tracking.go,
 // and renders. Deciding anything about categories or watched marks is the
 // store's job; talking to TMDB is the client's.
 type App struct {
@@ -123,9 +118,8 @@ type addData struct {
 	Notice Message
 }
 
-// The answer to an add of a show already on the list, from either of the
-// two places that can find out: the check before the fetch, and the
-// transaction that does the insert.
+// The answer to an add of a show already on the list, whether it was there
+// before the fetch or someone else added it during it.
 const alreadyTrackedMsg = "That show is already tracked."
 
 func (a *App) addPage(w http.ResponseWriter, r *http.Request) {
@@ -142,49 +136,22 @@ func (a *App) addShow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	apiKey, err := a.store.APIKey(r.Context())
-	if err != nil {
-		a.serverError(w, r, err)
-		return
-	}
-	if apiKey == "" {
+	show, err := a.track(r.Context(), tmdbID)
+	switch {
+	case errors.Is(err, errNoAPIKey):
 		a.addFailed(w, http.StatusBadRequest, raw,
 			"No TMDB API key set - add one in Settings first.")
-		return
-	}
-
-	tracked, err := a.store.IsTracked(r.Context(), tmdbID)
-	if err != nil {
-		a.serverError(w, r, err)
-		return
-	}
-	if tracked {
+	case errors.Is(err, errAlreadyTracked):
 		a.addFailed(w, http.StatusConflict, raw, alreadyTrackedMsg)
-		return
-	}
-
-	// Fetch everything before writing anything: a TMDB failure here must
-	// not leave a tracked-but-empty show that can never be re-added.
-	fetched, err := a.tmdb.FetchShow(r.Context(), tmdbID, apiKey)
-	if err != nil {
+	case errors.Is(err, errTMDB):
 		log.Printf("adding tmdb id %d: %v", tmdbID, err)
 		a.addFailed(w, http.StatusBadGateway, raw, tmdbMessage(err))
-		return
-	}
-
-	show, err := a.store.InsertShow(r.Context(), fetched)
-	if err != nil {
-		// Someone else added it while the fetch above was in flight.
-		if errors.Is(err, errAlreadyTracked) {
-			a.addFailed(w, http.StatusConflict, raw, alreadyTrackedMsg)
-			return
-		}
+	case err != nil:
 		a.serverError(w, r, err)
-		return
+	default:
+		setFlash(w, successMsg(fmt.Sprintf("Added %q.", show.Name)))
+		http.Redirect(w, r, fmt.Sprintf("/show/%d", show.ID), http.StatusSeeOther)
 	}
-
-	setFlash(w, successMsg(fmt.Sprintf("Added %q.", show.Name)))
-	http.Redirect(w, r, fmt.Sprintf("/show/%d", show.ID), http.StatusSeeOther)
 }
 
 // addFailed re-renders the add form with the entered id still in the field.
@@ -286,95 +253,32 @@ func (a *App) refreshShow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	apiKey, err := a.store.APIKey(r.Context())
-	if err != nil {
-		a.serverError(w, r, err)
+	err := a.refresh(r.Context(), showID)
+	switch {
+	case errors.Is(err, errNotFound):
+		a.storeError(w, r, err)
 		return
-	}
-	if apiKey == "" {
+	case errors.Is(err, errNoAPIKey):
 		setFlash(w, errorMsg("No TMDB API key set."))
-		http.Redirect(w, r, fmt.Sprintf("/show/%d", showID), http.StatusSeeOther)
-		return
-	}
-
-	if err := a.refreshOne(r.Context(), showID, apiKey); err != nil {
-		if errors.Is(err, errNotFound) {
-			a.storeError(w, r, err)
-			return
-		}
+	case err != nil:
 		log.Printf("refreshing show %d: %v", showID, err)
 		setFlash(w, errorMsg("Refresh failed. "+tmdbMessage(err)))
-	} else {
+	default:
 		setFlash(w, successMsg("Metadata refreshed."))
 	}
 	http.Redirect(w, r, fmt.Sprintf("/show/%d", showID), http.StatusSeeOther)
 }
 
 func (a *App) refreshAll(w http.ResponseWriter, r *http.Request) {
-	apiKey, err := a.store.APIKey(r.Context())
-	if err != nil {
-		a.serverError(w, r, err)
-		return
-	}
-	if apiKey == "" {
+	refreshed, failed, err := a.refreshTracked(r.Context())
+	if errors.Is(err, errNoAPIKey) {
 		setFlash(w, errorMsg("No TMDB API key set."))
 		http.Redirect(w, r, "/settings", http.StatusSeeOther)
 		return
 	}
-
-	shows, err := a.store.ListShows(r.Context())
 	if err != nil {
 		a.serverError(w, r, err)
 		return
-	}
-
-	// Several shows at a time. The requests they make are already capped
-	// process-wide inside the TMDB client, so this widens the pipe without
-	// changing how hard TMDB is hit - it just stops each show waiting for
-	// the one before it. Whoever clicked is holding a connection open for
-	// the whole run, and a reverse proxy will not wait forever.
-	//
-	// The slot is taken before the goroutine is spawned, so a long list
-	// queues in this loop rather than in memory: refreshConcurrency
-	// goroutines at a time, not one per show. Each one writes a single
-	// element of errs and reads nothing, so there is no shared state to
-	// guard - the counts are a pass over the results once every goroutine
-	// has stopped.
-	var (
-		wg        sync.WaitGroup
-		errs      = make([]error, len(shows))
-		slots     = make(chan struct{}, refreshConcurrency)
-		attempted int
-	)
-queue:
-	for i, show := range shows {
-		select {
-		case slots <- struct{}{}:
-		case <-r.Context().Done():
-			// The client is gone; nothing left to report to, so stop
-			// handing out work. What is already running still finishes.
-			break queue
-		}
-		attempted++
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { <-slots }()
-			errs[i] = a.refreshOne(r.Context(), show.ID, apiKey)
-		}()
-	}
-	wg.Wait()
-
-	// Only as far as attempted: past it, errs holds untouched zero values
-	// for shows that were never started, which are not successes.
-	var refreshed, failed int
-	for i, err := range errs[:attempted] {
-		if err != nil {
-			log.Printf("refreshing %q: %v", shows[i].Name, err)
-			failed++
-			continue
-		}
-		refreshed++
 	}
 
 	msg := fmt.Sprintf("Refreshed %d show%s.", refreshed, plural(refreshed))
@@ -384,29 +288,6 @@ queue:
 	// Info, not success: this line can carry failures.
 	setFlash(w, infoMsg(msg))
 	http.Redirect(w, r, "/settings", http.StatusSeeOther)
-}
-
-// refreshOne re-reads one show from TMDB and applies it, preserving watched
-// marks. Shared by the single-show and refresh-all actions.
-//
-// Takes a context rather than the request it came from. Nothing here reads a
-// header, a path or a body, and refresh-all runs it in a goroutine, where a
-// live *http.Request is a hazard rather than a convenience.
-//
-// The show is read whole for one field. Store.Show is the only lookup a show
-// id needs, so an id that isn't a show fails here the same way it fails
-// everywhere else, and there is no second not-found path to keep in step.
-func (a *App) refreshOne(ctx context.Context, showID int64, apiKey string) error {
-	show, err := a.store.Show(ctx, showID)
-	if err != nil {
-		return err
-	}
-	fetched, err := a.tmdb.FetchShow(ctx, show.TMDBID, apiKey)
-	if err != nil {
-		return err
-	}
-	_, err = a.store.ApplyRefresh(ctx, showID, fetched)
-	return err
 }
 
 func (a *App) deleteShow(w http.ResponseWriter, r *http.Request) {
@@ -448,7 +329,7 @@ func (a *App) watchAction(w http.ResponseWriter, r *http.Request, swapLists bool
 
 	update, err := mutate(r.Context(), id)
 	if err != nil {
-		a.actionError(w, r, err)
+		a.storeError(w, r, err)
 		return
 	}
 	if !isHTMX(r) {
@@ -491,41 +372,22 @@ func (a *App) markShow(w http.ResponseWriter, r *http.Request) {
 
 // ---------- failure paths ----------
 
-// actionError reports a failed mutation. An htmx caller is told to reload
-// the page: whatever it optimistically showed is now wrong, and a reload
-// both restores the truth and picks up the flash message. A plain form
-// submission gets the error page itself.
-func (a *App) actionError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, errNotFound) || !isHTMX(r) {
-		a.storeError(w, r, err)
-		return
-	}
-	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-	setFlash(w, errorMsg(serverErrorMsg))
-	w.Header().Set("HX-Refresh", "true")
-	w.WriteHeader(http.StatusOK)
-}
-
 // storeError renders a store failure: a missing row as the 404 page,
-// anything else as a server error.
+// anything else as a server error. The browser shows a tick before it is
+// saved, so after a failed mark the page is wrong until it reloads. An error
+// status is what makes the script in show.html reload it.
 func (a *App) storeError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, errNotFound) {
-		if isHTMX(r) {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
 		render(w, http.StatusNotFound, "not_found.html", nil)
 		return
 	}
 	a.serverError(w, r, err)
 }
 
-// What the user reads when the server fails. The error itself is only logged.
-const serverErrorMsg = "Something went wrong. Check the server log."
-
 func (a *App) serverError(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-	http.Error(w, serverErrorMsg, http.StatusInternalServerError)
+	// What the user reads when the server fails. The error itself is only logged.
+	http.Error(w, "Something went wrong. Check the server log.", http.StatusInternalServerError)
 }
 
 func (a *App) notFoundPage(w http.ResponseWriter, r *http.Request) {

@@ -137,6 +137,22 @@ func TestAMissingSeasonPageIsTrackedEmpty(t *testing.T) {
 	}
 }
 
+// A season that counts episodes but comes back with none is passed on with its
+// count, which is what reconcile needs to refuse it.
+func TestASeasonCountedButEmptyIsReportedAsItCame(t *testing.T) {
+	upstream := fullShow()
+	upstream.Seasons[1].Episodes = nil
+	server := tmdbServer(t, upstream)
+
+	show, err := newTMDB(server.Client(), server.URL).FetchShow(context.Background(), 1399, "good-key")
+	if err != nil {
+		t.Fatalf("fetching: %v", err)
+	}
+	if got := show.Seasons[1]; got.EpisodeCount != 3 || len(got.Episodes) != 0 {
+		t.Errorf("season 2 = %+v, want 3 episodes counted and none listed", got)
+	}
+}
+
 // Any other failed season fails the whole fetch: the caller writes all of it
 // or none of it, so a partial result would be worse than an error.
 func TestOneFailedSeasonFailsTheFetch(t *testing.T) {
