@@ -50,9 +50,9 @@ func tmdbServer(t *testing.T, show *FetchedShow) *httptest.Server {
 	return server
 }
 
-// serveTMDB answers the two requests FetchShow makes: the show itself, then
-// the show again with the seasons asked for, each under the name it was asked
-// for by. A season the show does not list is left out, as TMDB does.
+// serveTMDB answers a request from FetchShow: the show with the seasons asked
+// for, each under the name it was asked for by. A season the show does not list
+// is left out, as TMDB does.
 func serveTMDB(w http.ResponseWriter, r *http.Request, show *FetchedShow) {
 	body := showBody(show)
 	asked := strings.Split(r.URL.Query().Get("append_to_response"), ",")
@@ -342,7 +342,8 @@ func TestTheDashboardSaysWhenTheNextEpisodeAirs(t *testing.T) {
 		}
 	}
 
-	body := get(t, handler, "/?tab=watchlist").Body.String()
+	// A line break in the template is only a space on the page.
+	body := strings.Join(strings.Fields(get(t, handler, "/?tab=watchlist").Body.String()), " ")
 	for _, want := range []string{">28 Apr 2013<", ">Airs 2 Jan 2999<", ">No air date yet<"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the dashboard does not contain %q", want)
@@ -540,6 +541,25 @@ func TestMarkingSomethingThatNoLongerExistsIsNotFound(t *testing.T) {
 				t.Errorf("%s, htmx %v: status = %d, want %d", path, htmx, rec.Code, http.StatusNotFound)
 			}
 		}
+	}
+}
+
+// Leaving the page right after a click must not undo it.
+func TestAMarkIsSavedWhenTheBrowserIsGone(t *testing.T) {
+	app, handler := testApp(t)
+	show := seedFullShow(t, app)
+
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodPost, "/shows/"+itoa(show.ID)+"/mark-watched", nil).WithContext(gone)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	detail, err := app.store.Detail(ctx(), show.ID)
+	if err != nil {
+		t.Fatalf("reading detail: %v", err)
+	}
+	if detail.Category != Finished {
+		t.Errorf("category = %q, want %q", detail.Category, Finished)
 	}
 }
 

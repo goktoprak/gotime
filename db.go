@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"os"
 
 	_ "modernc.org/sqlite"
 )
@@ -62,6 +63,14 @@ CREATE TABLE IF NOT EXISTS episodes (
 // all short, and a pool of one means a write can never meet "database is
 // locked" from another request mid-transaction.
 func openDB(path string) (*sql.DB, error) {
+	// SQLite would create the file readable by every user of the machine, and
+	// it holds the TMDB key. The files SQLite puts beside it copy its mode.
+	file, err := os.OpenFile(path, os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	file.Close()
+
 	dsn := fmt.Sprintf(
 		"file:%s?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)",
 		url.PathEscape(path),

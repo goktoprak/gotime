@@ -27,7 +27,7 @@ var errNotFound = errors.New("not found")
 var errAlreadyTracked = errors.New("show already tracked")
 
 const showColumns = `id, tmdb_id, name, overview, poster_path, backdrop_path,
-	tmdb_status, category, added_at, last_refreshed_at`
+	tmdb_status, category`
 
 // now is the timestamp format both apps write: RFC 3339 in UTC.
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -193,7 +193,7 @@ func loadDetail(ctx context.Context, q queryer, showID int64) (ShowDetail, error
 	}
 
 	seasonRows, err := q.QueryContext(ctx,
-		`SELECT id, show_id, tmdb_season_number, name, episode_count
+		`SELECT id, tmdb_season_number, name
 		 FROM seasons WHERE show_id = ? ORDER BY tmdb_season_number ASC`, showID)
 	if err != nil {
 		return ShowDetail{}, err
@@ -211,8 +211,7 @@ func loadDetail(ctx context.Context, q queryer, showID int64) (ShowDetail, error
 			season Season
 			name   sql.NullString
 		)
-		if err := seasonRows.Scan(&season.ID, &season.ShowID, &season.SeasonNumber,
-			&name, &season.EpisodeCount); err != nil {
+		if err := seasonRows.Scan(&season.ID, &season.SeasonNumber, &name); err != nil {
 			return ShowDetail{}, err
 		}
 		season.Name = name.String
@@ -549,12 +548,12 @@ type scanner interface {
 
 func scanShow(src scanner) (Show, error) {
 	var (
-		show                                                    Show
-		overview, poster, backdrop, tmdbStatus, lastRefreshedAt sql.NullString
-		category                                                string
+		show                                   Show
+		overview, poster, backdrop, tmdbStatus sql.NullString
+		category                               string
 	)
 	err := src.Scan(&show.ID, &show.TMDBID, &show.Name, &overview, &poster, &backdrop,
-		&tmdbStatus, &category, &show.AddedAt, &lastRefreshedAt)
+		&tmdbStatus, &category)
 	if err != nil {
 		return Show{}, err
 	}
@@ -562,7 +561,6 @@ func scanShow(src scanner) (Show, error) {
 	show.PosterPath = poster.String
 	show.BackdropPath = backdrop.String
 	show.TMDBStatus = tmdbStatus.String
-	show.LastRefreshedAt = lastRefreshedAt.String
 
 	// A category outside the four is only possible in a hand-edited
 	// database. Reading it as Watchlist keeps the show visible on the

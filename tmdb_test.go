@@ -47,6 +47,9 @@ func fakeTMDB(t *testing.T, seasons int, failSeason int, failStatus int) (*TMDB,
 				if n, _ := fmt.Sscanf(name, "season/%d", &number); n != 1 {
 					continue
 				}
+				if number >= seasons {
+					continue
+				}
 				if number == failSeason {
 					if failStatus == http.StatusNotFound {
 						continue
@@ -95,10 +98,10 @@ func TestFetchShowReadsEverySeasonInOrder(t *testing.T) {
 	if len(show.Seasons) != seasons {
 		t.Fatalf("got %d seasons, want %d", len(show.Seasons), seasons)
 	}
-	// One for the show, then one for every twenty seasons. A request per
-	// season makes refresh-all several times slower.
-	if got := atomic.LoadInt32(requests); got != 3 {
-		t.Errorf("made %d requests, want 3", got)
+	// One for the show and its seasons below twenty, one for the rest. A
+	// request per season makes refresh-all several times slower.
+	if got := atomic.LoadInt32(requests); got != 2 {
+		t.Errorf("made %d requests, want 2", got)
 	}
 	for i, season := range show.Seasons {
 		if season.Number != int64(i) {
@@ -113,6 +116,23 @@ func TestFetchShowReadsEverySeasonInOrder(t *testing.T) {
 	}
 	if show.Seasons[0].Episodes[1].AirDate != "" {
 		t.Error("an unaired episode should have no air date")
+	}
+}
+
+// Refresh-all takes as long as its requests, so a show of ordinary length must
+// not need a second one.
+func TestAnOrdinaryShowTakesOneRequest(t *testing.T) {
+	tmdb, requests := fakeTMDB(t, 4, -1, 0)
+
+	show, err := tmdb.FetchShow(context.Background(), 1399, "good-key")
+	if err != nil {
+		t.Fatalf("fetching: %v", err)
+	}
+	if len(show.Seasons) != 4 || len(show.Seasons[3].Episodes) != 2 {
+		t.Errorf("seasons = %+v, want 4 of 2 episodes", show.Seasons)
+	}
+	if got := atomic.LoadInt32(requests); got != 1 {
+		t.Errorf("made %d requests, want 1", got)
 	}
 }
 

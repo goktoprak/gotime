@@ -82,8 +82,8 @@ Access List), or anyone who finds the address can delete shows and download
 the backup with your TMDB key in it.
 
 One request is long: **Refresh All** re-reads every tracked show from TMDB in
-a single POST. Most shows take two requests and GoTime sends at most 40 a
-second, so 261 shows take at least 13 seconds — the client holds the
+a single POST. Most shows take one request and GoTime sends at most 40 a
+second, so 261 shows take at least 7 seconds — the client holds the
 connection open throughout, so it has to fit inside the proxy's read timeout
 (Nginx Proxy Manager's default is 90 seconds). If your library is large enough
 to approach that, raise `proxy_read_timeout` in the proxy host's Advanced tab.
@@ -163,7 +163,7 @@ the main one:
 
 ```bash
 rm -f gotime.db gotime.db-wal gotime.db-shm
-cp gotime-backup-20261226-225900.db gotime.db
+install -m 600 gotime-backup-20261226-225900.db gotime.db
 ```
 
 Copying a backup over `gotime.db` while GoTime is running, or after it was

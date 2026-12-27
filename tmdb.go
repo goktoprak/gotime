@@ -102,6 +102,17 @@ type tmdbShow struct {
 		Name         string `json:"name"`
 		EpisodeCount int64  `json:"episode_count"`
 	} `json:"seasons"`
+	// fields is every field of every answer decoded into this show. The seasons
+	// asked for are among them, under a seasonField name.
+	fields map[string]json.RawMessage
+}
+
+func (s *tmdbShow) UnmarshalJSON(data []byte) error {
+	type plain tmdbShow // without this method, which would call itself
+	if err := json.Unmarshal(data, (*plain)(s)); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, &s.fields)
 }
 
 type tmdbSeason struct {
@@ -193,18 +204,40 @@ func (t *TMDB) ValidateKey(ctx context.Context, apiKey string) error {
 	return t.get(ctx, "/authentication", url.Values{"api_key": {apiKey}}, &discard)
 }
 
-// FetchShow reads a show and every one of its seasons: one request to learn
-// which seasons there are, then one for every twenty of them. Nothing is
+// FetchShow reads a show and every one of its seasons: one request for the show
+// and its seasons below twenty, then one for every twenty of the rest. Nothing is
 // written here: the caller hands the whole result to the store, which applies
 // it in one transaction. Fetching everything up front is what makes that
 // atomicity possible - a failure part-way through leaves no trace in the
 // database.
 func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*FetchedShow, error) {
-	path := fmt.Sprintf("/tv/%d", tmdbID)
-	query := url.Values{"api_key": {apiKey}}
 	var show tmdbShow
-	if err := t.get(ctx, path, query, &show); err != nil {
+	fetch := func(seasons []string) error {
+		return t.get(ctx, fmt.Sprintf("/tv/%d", tmdbID), url.Values{
+			"api_key":            {apiKey},
+			"append_to_response": {strings.Join(seasons, ",")},
+		}, &show)
+	}
+
+	// Asked for before knowing which of them exist: TMDB leaves out the others.
+	var seasons []string
+	for number := range int64(seasonsPerRequest) {
+		seasons = append(seasons, seasonField(number))
+	}
+	if err := fetch(seasons); err != nil {
 		return nil, err
+	}
+
+	seasons = nil
+	for _, summary := range show.Seasons {
+		if summary.SeasonNumber >= seasonsPerRequest {
+			seasons = append(seasons, seasonField(summary.SeasonNumber))
+		}
+	}
+	for batch := range slices.Chunk(seasons, seasonsPerRequest) {
+		if err := fetch(batch); err != nil {
+			return nil, err
+		}
 	}
 
 	fetched := &FetchedShow{
@@ -215,43 +248,33 @@ func (t *TMDB) FetchShow(ctx context.Context, tmdbID int64, apiKey string) (*Fet
 		BackdropPath: show.BackdropPath,
 		TMDBStatus:   show.Status,
 	}
-	for batch := range slices.Chunk(show.Seasons, seasonsPerRequest) {
-		names := make([]string, len(batch))
-		for i, summary := range batch {
-			names[i] = fmt.Sprintf("season/%d", summary.SeasonNumber)
-		}
-		query.Set("append_to_response", strings.Join(names, ","))
-		// The show once more, now with each season as an extra field under
-		// the name it was asked for by.
-		var answer map[string]json.RawMessage
-		if err := t.get(ctx, path, query, &answer); err != nil {
-			return nil, err
-		}
-
-		for i, summary := range batch {
-			// A season TMDB lists but has no page for yet - one announced
-			// before any episodes exist - is missing from the answer. It is
-			// still reported, just with no episodes.
-			var season tmdbSeason
-			if page, ok := answer[names[i]]; ok {
-				if err := json.Unmarshal(page, &season); err != nil {
-					return nil, fmt.Errorf("%w: response could not be read: %w", errTMDB, err)
-				}
+	for _, summary := range show.Seasons {
+		// A season TMDB lists but has no page for yet - one announced
+		// before any episodes exist - is missing from the answer. It is
+		// still reported, just with no episodes.
+		var season tmdbSeason
+		if page, ok := show.fields[seasonField(summary.SeasonNumber)]; ok {
+			if err := json.Unmarshal(page, &season); err != nil {
+				return nil, fmt.Errorf("%w: response could not be read: %w", errTMDB, err)
 			}
-			episodes := make([]FetchedEpisode, len(season.Episodes))
-			for j, e := range season.Episodes {
-				episodes[j] = FetchedEpisode{Number: e.EpisodeNumber, Name: e.Name, AirDate: e.AirDate}
-			}
-			fetched.Seasons = append(fetched.Seasons, FetchedSeason{
-				Number:       summary.SeasonNumber,
-				Name:         summary.Name,
-				EpisodeCount: summary.EpisodeCount,
-				Episodes:     episodes,
-			})
 		}
+		episodes := make([]FetchedEpisode, len(season.Episodes))
+		for i, e := range season.Episodes {
+			episodes[i] = FetchedEpisode{Number: e.EpisodeNumber, Name: e.Name, AirDate: e.AirDate}
+		}
+		fetched.Seasons = append(fetched.Seasons, FetchedSeason{
+			Number:       summary.SeasonNumber,
+			Name:         summary.Name,
+			EpisodeCount: summary.EpisodeCount,
+			Episodes:     episodes,
+		})
 	}
 	return fetched, nil
 }
+
+// seasonField is the name a season is asked for by, and the field of the answer
+// it comes back in.
+func seasonField(number int64) string { return fmt.Sprintf("season/%d", number) }
 
 // errTMDB marks every failure that is TMDB's doing: a request that failed, or
 // an answer reconcile refused. An add or a refresh reads the database, calls

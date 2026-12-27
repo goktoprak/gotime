@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -60,6 +61,27 @@ func TestReopeningADatabaseKeepsEverything(t *testing.T) {
 	}
 	if detail.Seasons[0].Episodes[0].WatchedAt != "2024-05-02T20:00:00Z" {
 		t.Errorf("watch time = %q", detail.Seasons[0].Episodes[0].WatchedAt)
+	}
+}
+
+// The database holds the TMDB key, so other users of the machine must not be
+// able to read it, nor the recent writes SQLite keeps beside it.
+func TestANewDatabaseIsPrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "gotime.db")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatalf("creating database: %v", err)
+	}
+	defer db.Close()
+
+	for _, name := range []string{path, path + "-wal"} {
+		info, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Errorf("%s has mode %o, want 600", filepath.Base(name), mode)
+		}
 	}
 }
 

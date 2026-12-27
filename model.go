@@ -52,7 +52,7 @@ func ParseCategory(s string) (Category, bool) {
 	return "", false
 }
 
-// Show is one tracked TV series, mirroring the `shows` table.
+// Show is one tracked TV series, from the `shows` table.
 type Show struct {
 	ID       int64
 	TMDBID   int64
@@ -65,19 +65,15 @@ type Show struct {
 	// TMDBStatus is TMDB's own production status: "Returning Series",
 	// "Ended", and so on. Mirrored verbatim; only interpreted to split
 	// Ongoing from Finished.
-	TMDBStatus      string
-	Category        Category
-	AddedAt         string
-	LastRefreshedAt string
+	TMDBStatus string
+	Category   Category
 }
 
-// Season is one numbered run of episodes, mirroring the `seasons` table.
+// Season is one numbered run of episodes, from the `seasons` table.
 type Season struct {
 	ID           int64
-	ShowID       int64
 	SeasonNumber int64
 	Name         string
-	EpisodeCount int64
 }
 
 // Episode mirrors the `episodes` table. Watched is the only fact in the

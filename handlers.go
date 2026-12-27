@@ -163,7 +163,7 @@ func (a *App) addShow(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		a.serverError(w, r, err)
 	default:
-		setFlash(w, successMsg(fmt.Sprintf("Added %q.", show.Name)))
+		setFlash(w, successMsg("Added “"+show.Name+"”."))
 		http.Redirect(w, r, fmt.Sprintf("/show/%d", show.ID), http.StatusSeeOther)
 	}
 }
@@ -341,7 +341,9 @@ func (a *App) watchAction(w http.ResponseWriter, r *http.Request, swapLists bool
 		return
 	}
 
-	update, err := mutate(r.Context(), id)
+	// A mark is saved even if the browser has gone: it could not tell the user
+	// that the tick was lost.
+	update, err := mutate(context.WithoutCancel(r.Context()), id)
 	if err != nil {
 		a.storeError(w, r, err)
 		return
