@@ -32,6 +32,9 @@ const showColumns = `id, tmdb_id, name, overview, poster_path, backdrop_path,
 // now is the timestamp format both apps write: RFC 3339 in UTC.
 func now() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+// today is the date hasAired compares with, in the form TMDB writes dates.
+func today() string { return time.Now().UTC().Format(time.DateOnly) }
+
 // ---------- settings ----------
 
 // APIKey returns the stored TMDB key, or "" if none is set. A key stored as
@@ -102,6 +105,52 @@ func loadShows(ctx context.Context, q queryer) ([]Show, error) {
 		shows = append(shows, show)
 	}
 	return shows, rows.Err()
+}
+
+// Progress is how far along every show of a category is, by show id. A show
+// with no episodes outside its specials is not in the map.
+func (s *Store) Progress(ctx context.Context, category Category) (map[int64]Progress, error) {
+	// Sorted by watched first, a show's top row is its next episode, or a
+	// watched one if none is left.
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT show_id, seen, total, tmdb_season_number,
+		        id, season_id, tmdb_episode_number, name, air_date, watched
+		 FROM (
+		     SELECT s.show_id, s.tmdb_season_number, e.*,
+		            SUM(e.watched) OVER (PARTITION BY s.show_id) AS seen,
+		            COUNT(*) OVER (PARTITION BY s.show_id) AS total,
+		            ROW_NUMBER() OVER (PARTITION BY s.show_id
+		                ORDER BY e.watched, s.tmdb_season_number, e.tmdb_episode_number) AS place
+		     FROM episodes e
+		     JOIN seasons s ON e.season_id = s.id
+		     JOIN shows sh ON s.show_id = sh.id
+		     WHERE sh.category = ? AND s.tmdb_season_number <> 0
+		 )
+		 WHERE place = 1`, string(category))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	progress := map[int64]Progress{}
+	for rows.Next() {
+		var (
+			showID        int64
+			p             Progress
+			next          NextEpisode
+			name, airDate sql.NullString
+		)
+		if err := rows.Scan(&showID, &p.Watched, &p.Total, &next.SeasonNumber,
+			&next.ID, &next.SeasonID, &next.EpisodeNumber, &name, &airDate, &next.Watched); err != nil {
+			return nil, err
+		}
+		if !next.Watched {
+			next.Name, next.AirDate = name.String, airDate.String
+			p.Next = &next
+		}
+		progress[showID] = p
+	}
+	return progress, rows.Err()
 }
 
 // Show loads one show row. Every operation that returns a show goes through
@@ -443,7 +492,7 @@ func onlySeason(seasons []SeasonDetail, seasonID int64) []SeasonDetail {
 // markAired marks every episode of these seasons that has aired as of today,
 // in UTC.
 func markAired(ctx context.Context, tx *sql.Tx, show Show, seasons []SeasonDetail) error {
-	today := time.Now().UTC().Format(time.DateOnly)
+	today := today()
 	var aired []int64
 	for _, season := range seasons {
 		for _, episode := range season.Episodes {

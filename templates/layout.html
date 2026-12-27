@@ -4,18 +4,33 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>GoTime</title>
-        <link rel="stylesheet" href="/static/style.css" />
+        <title>{{ block "title" . }}GoTime{{ end }}</title>
+        <link
+            rel="preload"
+            href="/static/archivo.woff2"
+            as="font"
+            type="font/woff2"
+            crossorigin
+        />
+        {{/* Raise the number with the stylesheet: browsers keep the old one for
+        an hour, and it does not fit new markup. */}}
+        <link rel="stylesheet" href="/static/style.css?v=2" />
         <script src="/static/htmx.min.js" defer></script>
     </head>
     <body>
-        <div class="topbar">
-            <div class="left">
-                <a href="/" class="site-title"><h1>📺 GoTime</h1></a>
-                {{- block "topbar-left" . }}{{ end }}
+        <header class="topbar">
+            <a href="/" class="site-title">GoTime</a>
+            <div class="tabs">
+                {{- block "topbar-tabs" . }}
+                <a class="tab-btn active back" href="/">Shows</a>
+                {{- end }}
             </div>
-            <nav>{{ block "topbar-nav" . }}{{ end }}</nav>
-        </div>
+            <nav>
+                {{- block "topbar-nav" . }}
+                <a href="/settings" class="btn">Settings</a>
+                {{- end }}
+            </nav>
+        </header>
         <main>{{ block "content" . }}{{ end }}</main>
         <script>
             // Forms that wait on TMDB can take a while. The stylesheet shows

@@ -34,10 +34,19 @@ type tab struct {
 	Active   bool
 }
 
+// entry is one show on the dashboard.
+type entry struct {
+	Show
+	Progress
+}
+
+// NextAired reports whether the next episode can be watched already.
+func (e entry) NextAired() bool { return hasAired(e.Show, e.Next.Episode, today()) }
+
 type indexData struct {
 	Tabs     []tab
 	Active   Category
-	Shows    []Show
+	Shows    []entry
 	HasShows bool
 	Notice   Message
 }
@@ -50,6 +59,11 @@ func (a *App) index(w http.ResponseWriter, r *http.Request) {
 	}
 
 	active := a.activeTab(r)
+	progress, err := a.store.Progress(r.Context(), active)
+	if err != nil {
+		a.serverError(w, r, err)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name: tabCookie, Value: string(active), Path: "/",
 		MaxAge: int((365 * 24 * time.Hour).Seconds()), SameSite: http.SameSiteLaxMode,
@@ -60,7 +74,7 @@ func (a *App) index(w http.ResponseWriter, r *http.Request) {
 	for _, show := range shows {
 		counts[show.Category]++
 		if show.Category == active {
-			data.Shows = append(data.Shows, show)
+			data.Shows = append(data.Shows, entry{show, progress[show.ID]})
 		}
 	}
 	for _, category := range AllCategories {

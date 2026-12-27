@@ -1,52 +1,67 @@
-{{define "topbar-nav" -}}
-<a href="/" class="btn">← Back</a>
-{{- end}} {{define "content" -}}
+{{define "title"}}Settings - GoTime{{end}} {{define "topbar-nav"}}<a
+    href="/add"
+    class="btn btn-primary"
+    >Add Show</a
+>{{end}} {{define "content" -}}
 <div class="form-page">
-    <h2>Settings</h2>
+    <h1>Settings</h1>
+    {{ if not .Notice.Empty }}{{ template "notice" (notice .Notice) }}{{ end }}
     {{ if .HasKey }}
-    <p class="hint">A TMDB API key is currently set.</p>
-    <label for="apiKey">TMDB API Key</label>
-    <input id="apiKey" type="text" value="{{ .MaskedKey }}" disabled />
-    <div class="actions">
-        <form
-            method="post"
-            action="/settings/apikey/delete"
-            onsubmit="
-                return confirm(
-                    'Remove the saved TMDB API key? You will need to add it again to fetch or refresh shows.',
-                );
-            "
-        >
-            <button class="btn btn-danger" type="submit">Delete API Key</button>
-        </form>
-    </div>
+    <section>
+        <label for="apiKey">TMDB API Key</label>
+        <input id="apiKey" type="text" value="{{ .MaskedKey }}" disabled />
+        <p class="hint">A TMDB API key is currently set.</p>
+        <div class="actions">
+            <form
+                method="post"
+                action="/settings/apikey/delete"
+                onsubmit="
+                    return confirm(
+                        'Remove the saved TMDB API key? You will need to add it again to fetch or refresh shows.',
+                    );
+                "
+            >
+                <button class="btn btn-danger" type="submit">
+                    Delete API Key
+                </button>
+            </form>
+        </div>
+    </section>
     {{ else }}
     <form method="post" action="/settings/apikey">
-        <p class="hint">
-            Paste your TMDB API key (v3 auth). Get one free at themoviedb.org →
-            Settings → API.
-        </p>
         <label for="apiKey">TMDB API Key</label>
         <input
             id="apiKey"
             name="api_key"
             type="text"
             placeholder="your api key"
+            aria-describedby="apiKeyHint"
             autofocus
         />
+        <p class="hint" id="apiKeyHint">
+            Paste your TMDB API key (v3 auth). Get one free at
+            <a href="https://www.themoviedb.org/settings/api"
+                >themoviedb.org → Settings → API</a
+            >.
+        </p>
         <div class="actions">
             <button class="btn btn-primary" type="submit">Save</button>
         </div>
     </form>
     {{ end }}
-    <div class="actions divided">
-        {{ if .HasKey }}
-        <form method="post" action="/shows/refresh-all">
-            <button class="btn" type="submit">Refresh All Shows</button>
-        </form>
-        {{ end }}
-        <a class="btn" href="/export" download>Download Backup</a>
-    </div>
-    {{ if not .Notice.Empty }}{{ template "notice" (notice .Notice) }}{{ end }}
+    <section>
+        <h2>Your shows</h2>
+        <p class="hint">
+            The backup is a copy of the whole database, including your TMDB key.
+        </p>
+        <div class="actions">
+            {{ if .HasKey }}
+            <form method="post" action="/shows/refresh-all">
+                <button class="btn" type="submit">Refresh All Shows</button>
+            </form>
+            {{ end }}
+            <a class="btn" href="/export" download>Download Backup</a>
+        </div>
+    </section>
 </div>
 {{- end}}

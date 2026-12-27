@@ -298,6 +298,58 @@ func TestTheDashboardTabRemembersItselfAndCounts(t *testing.T) {
 	}
 }
 
+// The next episode is worked out twice: by a query for the dashboard, and from
+// the loaded seasons for the show page. The link from one has to land in the
+// season the other opens.
+func TestTheDashboardLinksToTheNextEpisodeInAnOpenSeason(t *testing.T) {
+	app, handler := testApp(t)
+	show := seedFullShow(t, app)
+	detail, _ := app.store.Detail(ctx(), show.ID)
+	var next Episode
+	for _, season := range detail.Seasons {
+		if season.ID == detail.NextSeasonID() {
+			next = season.Episodes[0]
+		}
+	}
+
+	dash := get(t, handler, "/?tab=watchlist").Body.String()
+	if want := `href="/show/` + itoa(show.ID) + "#episode-" + itoa(next.ID) + `"`; !strings.Contains(dash, want) {
+		t.Errorf("the dashboard does not contain %s", want)
+	}
+
+	page := get(t, handler, "/show/"+itoa(show.ID)).Body.String()
+	if got := strings.Count(page, "<details open>"); got != 1 {
+		t.Errorf("%d seasons are open, want 1", got)
+	}
+	_, open, _ := strings.Cut(page, "<details open>")
+	open, _, _ = strings.Cut(open, "</details>")
+	if !strings.Contains(open, `id="episode-`+itoa(next.ID)+`"`) {
+		t.Error("the open season does not hold the next episode")
+	}
+}
+
+// A next episode that has not aired must not read as one to watch tonight.
+func TestTheDashboardSaysWhenTheNextEpisodeAirs(t *testing.T) {
+	app, handler := testApp(t)
+	for i, date := range []string{"2013-04-28", "2999-01-02", ""} {
+		season := fetchedSeason(1, 1)
+		season.Episodes[0].AirDate = date
+		if _, err := app.store.InsertShow(ctx(), &FetchedShow{
+			TMDBID: int64(i + 1), Name: "Show", TMDBStatus: "Returning Series",
+			Seasons: []FetchedSeason{season},
+		}); err != nil {
+			t.Fatalf("seeding: %v", err)
+		}
+	}
+
+	body := get(t, handler, "/?tab=watchlist").Body.String()
+	for _, want := range []string{">28 Apr 2013<", ">Airs 2 Jan 2999<", ">No air date yet<"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the dashboard does not contain %q", want)
+		}
+	}
+}
+
 // A tick answers with out-of-band fragments, so one click updates the
 // season's progress line and the category badge.
 func TestTickingAnEpisodeAnswersWithSwappableFragments(t *testing.T) {
@@ -1149,7 +1201,7 @@ func TestTheBackupDownloadIsARealDatabase(t *testing.T) {
 func TestStaticAssetsAreServedFromTheBinary(t *testing.T) {
 	_, handler := testApp(t)
 
-	for _, path := range []string{"/static/style.css", "/static/htmx.min.js"} {
+	for _, path := range []string{"/static/style.css", "/static/htmx.min.js", "/static/archivo.woff2", "/static/archivo-ext.woff2"} {
 		rec := get(t, handler, path)
 		if rec.Code != http.StatusOK {
 			t.Errorf("%s: status = %d", path, rec.Code)

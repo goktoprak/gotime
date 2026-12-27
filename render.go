@@ -31,6 +31,7 @@ var fragments *template.Template
 var templateFuncs = template.FuncMap{
 	"posterURL":   posterURL,
 	"backdropURL": backdropURL,
+	"date":        formatDate,
 	"seasonView":  func(s SeasonDetail) seasonFragment { return seasonFragment{SeasonDetail: s} },
 	"badge":       func(s Show) badgeFragment { return badgeFragment{Show: s} },
 	"notice":      func(m Message) noticeFragment { return noticeFragment{Message: m} },

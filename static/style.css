@@ -1,166 +1,253 @@
+/* Archivo, with its width axis: codes and headings are set condensed. */
+@font-face {
+    font-family: Archivo;
+    src: url(archivo.woff2) format("woff2");
+    font-weight: 100 900;
+    font-stretch: 62% 125%;
+    font-display: swap;
+}
+
+@font-face {
+    font-family: Archivo;
+    src: url(archivo-ext.woff2) format("woff2");
+    font-weight: 100 900;
+    font-stretch: 62% 125%;
+    font-display: swap;
+    unicode-range:
+        U+0100-0130, U+0132-0151, U+0154-02BA, U+02BD-02C5, U+02C7-02CC,
+        U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020,
+        U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 :root {
-    /* Native controls - checkboxes, scrollbars, number fields - follow suit */
-    color-scheme: dark;
-    accent-color: var(--accent);
+    /* Follows the system's setting, native controls included. */
+    color-scheme: light dark;
 
-    /* Surfaces */
-    --bg: #0f1115;
-    --bg-card: #1a1d24;
-    --bg-card-hover: #22262f;
-    --bg-input: #12141a;
-    --border: #2a2e38;
-    --border-hover: #434958;
+    --paper: light-dark(#ffffff, #15191b);
+    --paper-tint: light-dark(#eff2f2, #20272a);
+    --rule: light-dark(#d5dbdc, #333c40);
+    --ink: light-dark(#14191b, #eceff0);
+    --ink-soft: light-dark(#566064, #a5b0b3);
+    --red: light-dark(#a8261c, #f0917f);
+    --green: light-dark(#2c6a35, #8cc98f);
 
-    /* Text */
-    --text: #e8e9ec;
-    --text-soft: #c3c6cd;
-    --text-dim: #9a9ea8;
-    --text-on-accent: #0f1115;
+    /* One ink per shelf. White text has to stay readable on all four. */
+    --watching: #14566a;
+    --ongoing: #44692f;
+    --watchlist: #97500f;
+    --finished: #6d3a5d;
 
-    /* Accent */
-    --accent: #6c8cff;
-    --accent-hover: #86a0ff;
-    --accent-dim: #3d4a80;
-    --accent-light: #b6c4ff;
+    /* The shelf the page is on, set below, and the same ink where it has to
+       show up against the paper. */
+    --shelf: var(--watching);
+    --shelf-mark: light-dark(
+        var(--shelf),
+        color-mix(in oklab, var(--shelf) 50%, white)
+    );
 
-    /* Status */
-    --green: #4caf7d;
-    --amber: #d9a441;
-    --red: #e8746a;
+    --gutter: max(28px, calc((100% - 1240px) / 2));
+    --transition: 0.18s ease-out;
+}
 
-    /* Radii */
-    --radius: 10px;
-    --radius-sm: 8px;
-    --radius-pill: 20px;
+/* The tab a page is on decides its colour. On a show page that tab is swapped
+   when a tick moves the show to another shelf, and the colour goes with it. */
+:root:has(.tab-btn.active.ongoing) {
+    --shelf: var(--ongoing);
+}
 
-    /* Motion */
-    --transition: 0.15s;
+:root:has(.tab-btn.active.watchlist) {
+    --shelf: var(--watchlist);
+}
+
+:root:has(.tab-btn.active.finished) {
+    --shelf: var(--finished);
 }
 
 * {
     box-sizing: border-box;
 }
 
+html {
+    scrollbar-color: var(--ink-soft) var(--paper);
+}
+
 body {
     margin: 0;
-    font-family:
-        -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    line-height: 1.4;
-    background: var(--bg);
-    color: var(--text);
+    font:
+        16px/1.45 Archivo,
+        system-ui,
+        sans-serif;
+    font-variant-numeric: tabular-nums;
+    background: var(--paper);
+    color: var(--ink);
+}
+
+h1,
+h2,
+p {
+    margin: 0;
+}
+
+h1,
+h2 {
+    font-stretch: 80%;
+    font-weight: 750;
+    line-height: 1.1;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+}
+
+h1 {
+    font-size: 32px;
 }
 
 h2 {
-    line-height: 1.2;
-    text-wrap: balance;
+    font-size: 22px;
+}
+
+a {
+    color: inherit;
+    text-underline-offset: 3px;
+}
+
+::selection {
+    background: var(--shelf);
+    color: #fff;
 }
 
 :focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--shelf-mark);
     outline-offset: 2px;
 }
 
-/* ---------- Surfaces ---------- */
-/* Shared card/panel treatment. Components below add only their own layout. */
-.tabs,
-.show-card,
-.form-page,
-.show-header,
-.season {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.sub,
+.hint,
+.ep-date,
+.progress {
+    color: var(--ink-soft);
+    font-size: 14px;
+}
+
+.progress,
+.ep-date {
+    white-space: nowrap;
+}
+
+/* S3 E5: what the eye runs down a listing for. */
+.code {
+    font-stretch: 75%;
+    font-weight: 800;
+    font-size: 18px;
+    line-height: 1.25;
+    white-space: nowrap;
 }
 
 /* ---------- Topbar ---------- */
 .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    /* The sides keep the bar's contents in line with main's column. */
-    padding: 16px max(28px, calc((100% - 1100px) / 2 + 28px));
-    border-bottom: 1px solid var(--border);
     position: sticky;
     top: 0;
-    background: var(--bg);
     z-index: 10;
-    gap: 20px;
-    flex-wrap: wrap;
-}
-
-.topbar .left {
     display: flex;
     align-items: center;
-    gap: 22px;
-    flex-wrap: wrap;
+    gap: 0 32px;
+    min-height: 76px;
+    padding: 0 var(--gutter);
+    background: var(--shelf);
+    color: #fff;
+    transition: background var(--transition);
+}
+
+.topbar :focus-visible {
+    outline-color: #fff;
 }
 
 .site-title {
+    font-size: 30px;
+    font-stretch: 75%;
+    font-weight: 800;
+    line-height: 1;
     text-decoration: none;
-    color: inherit;
-    display: inline-flex;
-}
-
-.site-title:hover h1 {
-    color: var(--accent);
-}
-
-.topbar h1 {
-    font-size: 20px;
-    margin: 0;
-    letter-spacing: 0.5px;
-    white-space: nowrap;
-    transition: color var(--transition);
 }
 
 .topbar nav {
     display: flex;
     gap: 10px;
+    margin-left: auto;
 }
 
-/* ---------- Tabs ---------- */
+/* Thumb tabs along the bottom edge. The open one is the page showing through. */
 .tabs {
     display: flex;
-    gap: 4px;
-    padding: 3px;
+    align-self: flex-end;
 }
 
 .tab-btn {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    color: var(--text-dim);
-    font-size: 13px;
-    padding: 7px 13px;
-    border-radius: var(--radius-sm);
+    padding: 11px 18px 12px;
+    background: var(--tab, var(--shelf));
+    color: #fff;
+    font-weight: 600;
+    line-height: 1.3;
     text-decoration: none;
     white-space: nowrap;
-    transition:
-        color var(--transition),
-        background var(--transition);
+    transition: background var(--transition);
+}
+
+.tab-btn.watching {
+    --tab: var(--watching);
+}
+
+.tab-btn.ongoing {
+    --tab: var(--ongoing);
+}
+
+.tab-btn.watchlist {
+    --tab: var(--watchlist);
+}
+
+.tab-btn.finished {
+    --tab: var(--finished);
 }
 
 .tab-btn:not(.active):hover {
-    color: var(--text);
-    background: var(--bg-card-hover);
+    background: color-mix(in oklab, var(--tab), black 22%);
 }
 
 .tab-btn.active {
-    background: var(--accent);
-    color: var(--text-on-accent);
-    font-weight: 600;
+    background: var(--paper);
+    color: var(--ink);
+}
+
+.tab-btn:focus-visible {
+    outline-offset: -4px;
+}
+
+.tab-btn.active:focus-visible {
+    outline-color: var(--shelf-mark);
 }
 
 .tab-btn .count {
-    font-size: 11px;
-    background: color-mix(in srgb, var(--text-on-accent) 15%, transparent);
-    border-radius: var(--radius-pill);
-    padding: 1px 7px;
-    font-variant-numeric: tabular-nums;
+    margin-left: 3px;
+    font-weight: 400;
 }
 
-.tab-btn:not(.active) .count {
-    background: var(--bg);
+.tab-btn.back::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 8px;
+    border: solid;
+    border-width: 0 0 2px 2px;
+    transform: translateY(-1px) rotate(45deg);
 }
 
 /* ---------- Buttons ---------- */
@@ -168,26 +255,26 @@ h2 {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    text-decoration: none;
-    color: var(--text);
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    padding: 8px 14px;
-    border-radius: var(--radius);
-    font-family: inherit;
-    font-size: 14px;
+    padding: 9px 15px;
+    border: 1px solid var(--ink-soft);
+    border-radius: 2px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
     line-height: 1.2;
-    box-sizing: border-box;
+    text-decoration: none;
     white-space: nowrap;
     cursor: pointer;
     transition:
-        color var(--transition),
         background var(--transition),
         border-color var(--transition);
 }
 
 .btn:hover {
-    background: var(--bg-card-hover);
+    background: var(--paper-tint);
+    border-color: var(--ink);
 }
 
 .btn:active {
@@ -195,274 +282,349 @@ h2 {
 }
 
 .btn-primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--text-on-accent);
-    font-weight: 600;
+    background: var(--shelf);
+    border-color: var(--shelf);
+    color: #fff;
 }
 
 .btn-primary:hover {
-    background: var(--accent-hover);
-    border-color: var(--accent-hover);
+    background: color-mix(in oklab, var(--shelf), black 22%);
+    border-color: transparent;
 }
 
 .btn-danger {
-    border-color: color-mix(in srgb, var(--red) 45%, transparent);
+    border-color: color-mix(in oklab, var(--red) 45%, transparent);
     color: var(--red);
 }
 
 .btn-danger:hover {
-    background: color-mix(in srgb, var(--red) 12%, var(--bg-card));
+    background: color-mix(in oklab, var(--red) 10%, var(--paper));
     border-color: var(--red);
 }
 
 /* For an action repeated down the page, which should not outshout the names
    it sits beside. */
 .btn-quiet {
-    background: transparent;
-    color: var(--text-dim);
-    font-size: 13px;
+    border-color: transparent;
+    color: var(--ink-soft);
+    font-size: 14px;
+    font-weight: 500;
 }
 
 .btn-quiet:hover {
-    color: var(--text);
+    color: var(--ink);
+}
+
+.topbar .btn {
+    border-color: rgb(255 255 255 / 0.55);
+    color: #fff;
+}
+
+.topbar .btn:hover {
+    background: rgb(0 0 0 / 0.2);
+    border-color: #fff;
+}
+
+.topbar .btn-primary,
+.topbar .btn-primary:hover {
+    background: #fff;
+    border-color: #fff;
+    color: var(--shelf);
+}
+
+.topbar .btn-primary:hover {
+    text-decoration: underline;
 }
 
 /* ---------- Layout ---------- */
 main {
-    max-width: 1100px;
-    margin: 0 auto;
-    padding: 24px 28px 60px;
+    padding: 36px var(--gutter) 72px;
 }
 
-/* ---------- Category grids ---------- */
-.grid {
+.poster {
+    aspect-ratio: 2 / 3;
+    background: var(--paper-tint) center / cover no-repeat;
+}
+
+/* ---------- Dashboard ---------- */
+.listing {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
+    gap: 36px 32px;
+}
+
+/* The name's link covers the entry; the next episode's sits on top of it. */
+.entry {
+    position: relative;
+    display: grid;
+    grid-template-columns: 124px minmax(0, 1fr);
     gap: 16px;
 }
 
-/* ---------- Show cards ---------- */
-.show-card {
-    display: block;
-    overflow: hidden;
-    cursor: pointer;
-    text-decoration: none;
-    color: var(--text);
-    transition:
-        transform var(--transition),
-        background var(--transition),
-        border-color var(--transition);
-}
-
-.show-card:hover {
-    transform: translateY(-3px);
-    background: var(--bg-card-hover);
-    border-color: var(--border-hover);
-}
-
-.show-card .poster,
-.show-header .poster {
-    aspect-ratio: 2 / 3;
-    background: var(--bg-card-hover) center / cover no-repeat;
-}
-
-/* The div form of this is the "No image" placeholder, which centres its
-   text; the img form is a real poster. */
-.show-card .poster {
+.entry .poster {
+    display: grid;
+    place-items: center;
     width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--text-dim);
-    font-size: 13px;
-}
-
-.show-card img.poster {
-    display: block;
+    color: var(--ink-soft);
+    font-size: 14px;
     object-fit: cover;
 }
 
-.show-card .info {
-    padding: 10px 12px;
+.entry .info {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
 }
 
-.show-card .info .title {
-    font-size: 14px;
-    font-weight: 600;
-    line-height: 1.3;
-    margin-bottom: 4px;
+.entry h2 {
+    font-stretch: 88%;
+    font-size: 20px;
+}
+
+.entry h2 a {
+    text-decoration: none;
+}
+
+.entry h2 a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+}
+
+.entry h2 a:focus-visible {
+    outline: none;
+}
+
+.entry h2 a:focus-visible::after {
+    outline: 2px solid var(--shelf-mark);
+    outline-offset: 4px;
+}
+
+.entry:hover h2 a {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+}
+
+.entry:has(.next:hover) h2 a {
+    text-decoration: none;
+}
+
+.entry .sub {
+    margin-top: 3px;
+}
+
+.next {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 12px;
+    align-items: baseline;
+    align-self: stretch;
+    margin: 10px 0 0 -10px;
+    padding: 6px 10px 7px;
+    text-decoration: none;
+    transition:
+        background var(--transition),
+        color var(--transition);
+}
+
+.next .code {
+    color: var(--shelf-mark);
+}
+
+.next .ep-name {
     overflow: hidden;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
-.show-card .info .sub {
-    font-size: 12px;
-    color: var(--text-dim);
+.next .ep-date {
+    grid-column: 2;
+}
+
+.next:hover,
+.next:hover * {
+    background: var(--shelf);
+    color: #fff;
+}
+
+.progress progress {
+    appearance: none;
+    display: block;
+    width: 100%;
+    height: 6px;
+    border: none;
+    background: var(--rule);
+}
+
+/* Each engine names the filled part differently, and a rule listing a name
+   it does not know is dropped whole. */
+.progress progress::-webkit-progress-bar {
+    background: var(--rule);
+}
+
+.progress progress::-webkit-progress-value {
+    background: var(--shelf-mark);
+}
+
+.progress progress::-moz-progress-bar {
+    background: var(--shelf-mark);
+}
+
+.entry .progress {
+    align-self: stretch;
+    margin-top: auto;
+}
+
+.entry .progress progress {
+    margin-bottom: 5px;
 }
 
 .empty-state {
-    color: var(--text-dim);
-    font-size: 14px;
-    padding: 48px 20px;
-    text-align: center;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius);
+    display: grid;
+    gap: 8px;
+    font-size: 18px;
 }
 
 /* ---------- Forms ---------- */
 .form-page {
-    max-width: 480px;
-    margin: 36px auto;
-    padding: 28px;
+    max-width: 520px;
 }
 
-.form-page h2 {
-    margin-top: 0;
+.form-page h1 {
+    margin-bottom: 24px;
 }
 
-.form-page .hint {
-    color: var(--text-dim);
-    font-size: 13px;
-    line-height: 1.5;
+.form-page section,
+.form-page form + section {
+    margin-bottom: 40px;
+}
+
+.form-page form + section {
+    margin-top: 40px;
 }
 
 .form-page label {
     display: block;
-    font-size: 13px;
-    color: var(--text-dim);
-    margin: 16px 0 6px;
+    margin-bottom: 6px;
+    font-weight: 600;
 }
 
 .form-page input {
     width: 100%;
-    padding: 10px 12px;
-    border-radius: var(--radius);
-    border: 1px solid var(--border);
-    background: var(--bg-input);
-    color: var(--text);
-    font-family: inherit;
-    font-size: 14px;
+    padding: 11px 12px;
+    border: 1px solid var(--ink-soft);
+    border-radius: 2px;
+    background: var(--paper);
+    color: var(--ink);
+    font: inherit;
 }
 
 .form-page input:disabled {
-    color: var(--text-dim);
+    background: var(--paper-tint);
+    border-color: var(--rule);
+    color: var(--ink-soft);
 }
 
 .form-page input::placeholder {
-    color: var(--text-dim);
+    color: var(--ink-soft);
+}
+
+.form-page .hint {
+    margin-top: 8px;
 }
 
 .form-page .actions {
-    margin-top: 22px;
+    margin-top: 18px;
 }
 
-.form-page .actions.divided {
-    padding-top: 22px;
-    border-top: 1px solid var(--border);
+/* ---------- Show page ---------- */
+.show {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    gap: 32px 56px;
+    align-items: start;
 }
 
-/* ---------- Show detail ---------- */
+/* Stays in view beside a long list of episodes, and scrolls by itself in a
+   window too low for it. */
 .show-header {
+    position: sticky;
+    top: 112px;
+    display: grid;
+    gap: 18px;
+    max-height: calc(100vh - 136px);
+    overflow-y: auto;
+}
+
+.backdrop {
+    aspect-ratio: 16 / 9;
+    background: var(--paper-tint) center / cover no-repeat;
+}
+
+.masthead {
     display: flex;
-    align-items: flex-start;
-    gap: 24px;
-    margin-bottom: 30px;
-    padding: 22px;
-    /* --backdrop is set by the template, for a show that has one. The card
-       colour over it is what keeps the text readable on a bright image. */
-    background-image:
-        linear-gradient(
-            90deg,
-            var(--bg-card) 30%,
-            color-mix(in srgb, var(--bg-card) 86%, transparent) 70%,
-            color-mix(in srgb, var(--bg-card) 50%, transparent)
-        ),
-        var(--backdrop, none);
-    background-size: cover;
-    background-position: center;
+    gap: 16px;
 }
 
-.show-header .poster {
-    width: 150px;
-    min-width: 150px;
-    border-radius: var(--radius-sm);
+.backdrop + .masthead {
+    align-items: flex-end;
 }
 
-.show-header .details {
-    flex: 1;
+.masthead .poster {
+    flex: none;
+    width: 112px;
 }
 
-.show-header h2 {
-    margin: 0 0 8px;
+/* The poster overlaps the picture above it. */
+.backdrop + .masthead .poster {
+    margin: -72px 0 0 16px;
+    outline: 4px solid var(--paper);
 }
 
-.show-header .overview {
-    color: var(--text-soft);
-    font-size: 14px;
-    line-height: 1.55;
+.masthead .sub {
+    margin-top: 6px;
+}
+
+.overview {
     max-width: 68ch;
-    margin-bottom: 18px;
-}
-
-/* ---------- Status badges ---------- */
-.status-badge {
-    display: inline-block;
-    padding: 3px 10px;
-    border-radius: var(--radius-pill);
-    font-size: 12px;
-    text-transform: capitalize;
-    margin-bottom: 10px;
-}
-
-.status-badge.watchlist {
-    background: var(--accent-dim);
-    color: var(--accent-light);
-}
-
-.status-badge.watching {
-    background: color-mix(in srgb, var(--amber) 20%, transparent);
-    color: var(--amber);
-}
-
-.status-badge.ongoing {
-    background: color-mix(in srgb, var(--green) 20%, transparent);
-    color: var(--green);
-}
-
-.status-badge.finished {
-    background: color-mix(in srgb, var(--text-dim) 20%, transparent);
-    color: var(--text-dim);
+    text-wrap: pretty;
 }
 
 /* ---------- Seasons & episodes ---------- */
 .season {
     position: relative;
-    margin-bottom: 14px;
-    overflow: hidden;
+    border-top: 1px solid var(--rule);
+}
+
+.season:last-child {
+    border-bottom: 1px solid var(--rule);
 }
 
 .season-header {
-    display: block;
-    position: relative;
-    padding: 12px 200px 12px 42px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 260px;
+    align-items: center;
+    gap: 4px 20px;
+    padding: 15px 190px 15px 34px;
     cursor: pointer;
     list-style: none;
     transition: background var(--transition);
+}
+
+.season-header::-webkit-details-marker {
+    display: none;
 }
 
 /* The chevron: a square's corner, turned to point down once open. */
 .season-header::before {
     content: "";
     position: absolute;
-    top: 26px;
-    left: 18px;
-    width: 8px;
-    height: 8px;
-    border: solid var(--text-dim);
+    top: 21px;
+    left: 10px;
+    width: 9px;
+    height: 9px;
+    border: solid var(--ink-soft);
     border-width: 0 2px 2px 0;
     transform: rotate(-45deg);
     transition: transform var(--transition);
@@ -472,130 +634,114 @@ details[open] > .season-header::before {
     transform: translateY(-2px) rotate(45deg);
 }
 
-/* Inside, because .season clips what sticks out. */
 .season-header:focus-visible {
-    outline-offset: -3px;
-    border-radius: var(--radius);
-}
-
-.season-header::-webkit-details-marker {
-    display: none;
+    outline-offset: -2px;
 }
 
 .season-header:hover {
-    background: var(--bg-card-hover);
-}
-
-.season-header .name {
-    font-weight: 600;
-    font-size: 15px;
+    background: var(--paper-tint);
 }
 
 .season-header .progress {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: 1fr 7em;
     align-items: center;
-    gap: 2px 10px;
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-dim);
+    gap: 12px;
 }
 
 .season-header .progress.done {
-    color: var(--green);
-}
-
-/* Each engine names the filled part differently, and a rule listing a name
-   it does not know is dropped whole. */
-.progress progress {
-    appearance: none;
-    width: 120px;
-    height: 4px;
-    border: none;
-    border-radius: var(--radius-pill);
-    overflow: hidden;
-    background: var(--border);
-}
-
-.progress progress::-webkit-progress-bar {
-    background: var(--border);
-}
-
-.progress progress::-webkit-progress-value {
-    background: var(--accent);
-}
-
-.progress progress::-moz-progress-bar {
-    background: var(--accent);
-}
-
-.progress.done progress::-webkit-progress-value {
-    background: var(--green);
-}
-
-.progress.done progress::-moz-progress-bar {
-    background: var(--green);
+    color: var(--ink);
 }
 
 .season-actions {
     position: absolute;
-    top: 12px;
-    right: 18px;
+    top: 9px;
+    right: 6px;
+}
+
+/* Nothing left to mark. */
+.season:has(.progress.done) .season-actions {
+    display: none;
 }
 
 .episode-list {
-    border-top: 1px solid var(--border);
+    padding-bottom: 20px;
 }
 
 .episode-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: 20px 44px minmax(0, 1fr) auto;
     align-items: center;
-    gap: 12px;
-    padding: 10px 18px;
-    border-bottom: 1px solid var(--border);
-    font-size: 14px;
+    gap: 14px;
+    padding: 9px 14px 9px 8px;
+    border-top: 1px solid var(--rule);
     cursor: pointer;
+    /* Where a link to an episode lands: with a few before it in view. */
+    scroll-margin-top: 40vh;
+    transition:
+        background var(--transition),
+        color var(--transition);
 }
 
 .episode-row:hover {
-    background: var(--bg-card-hover);
+    background: var(--paper-tint);
 }
 
-.episode-row:last-child {
-    border-bottom: none;
+.episode-row:has(:focus-visible) {
+    outline: 2px solid var(--shelf-mark);
+    outline-offset: -2px;
 }
 
-.episode-row .ep-num {
-    width: 34px;
-    flex-shrink: 0;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-dim);
+.episode-row input {
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    accent-color: var(--shelf-mark);
+    cursor: pointer;
+}
+
+.episode-row input:focus-visible {
+    outline: none;
 }
 
 .episode-row .ep-name {
-    flex: 1;
-    min-width: 0;
     overflow-wrap: anywhere;
 }
 
 /* What is left to watch stands out from what is done. */
-.episode-row:has(:checked) .ep-name {
-    color: var(--text-dim);
+.episode-row:has(:checked) :is(.ep-name, .code) {
+    color: var(--ink-soft);
 }
 
-.episode-row .ep-date {
-    color: var(--text-dim);
-    font-size: 12px;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+.episode-row:has(:checked) .code {
+    font-weight: 600;
 }
 
-.episode-row input[type="checkbox"] {
-    width: 18px;
-    height: 18px;
-    margin: 0;
-    flex-shrink: 0;
-    cursor: pointer;
+/* The next episode: the first unticked one in the first season that has any,
+   specials aside. Worked out here rather than on the server, so that ticking
+   it moves the mark on at once. */
+.season:not(.specials):has(input:not(:checked)):not(
+        .season:not(.specials):has(input:not(:checked)) ~ .season
+    )
+    .episode-row:has(:not(:checked)):not(:has(:checked)):not(
+        .episode-row:not(:has(:checked)) ~ .episode-row
+    ) {
+    background: var(--shelf);
+    border-color: var(--shelf);
+    color: #fff;
+
+    .ep-date {
+        color: inherit;
+    }
+
+    input {
+        color-scheme: light;
+    }
+
+    &:has(:focus-visible) {
+        outline-color: #fff;
+        outline-offset: -4px;
+    }
 }
 
 /* ---------- Actions, messages and loading ---------- */
@@ -606,27 +752,24 @@ details[open] > .season-header::before {
 }
 
 /* Each action is its own form so it works without JavaScript. `contents`
- * keeps the buttons as direct flex items of .actions, so the row looks the
- * same as when they were bare buttons. */
+ * keeps the buttons as direct flex items of .actions. */
 .actions form {
     display: contents;
 }
 
-/* Inline page message, replacing the alert() calls the show page used to
- * make. It is always rendered - empty when there is nothing to say - so
- * that htmx has an element to swap a message into. */
+/* On the show page it is always rendered - empty when there is nothing to
+ * say - so that htmx has an element to clear a message from. */
 .msg {
-    margin-top: 18px;
-    padding: 10px 14px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--bg-card-hover);
-    font-size: 13px;
+    padding: 11px 14px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    background: var(--paper-tint);
+    font-size: 15px;
 }
 
-/* On the dashboard it comes before the grid rather than after a form. */
-main > .msg {
-    margin: 0 0 18px;
+main > .msg,
+.form-page > .msg {
+    margin-bottom: 28px;
 }
 
 .msg:empty {
@@ -635,14 +778,14 @@ main > .msg {
 
 .msg.error {
     color: var(--red);
-    background: color-mix(in srgb, var(--red) 10%, var(--bg-card));
-    border-color: color-mix(in srgb, var(--red) 35%, transparent);
+    background: color-mix(in oklab, var(--red) 8%, var(--paper));
+    border-color: currentColor;
 }
 
 .msg.success {
     color: var(--green);
-    background: color-mix(in srgb, var(--green) 10%, var(--bg-card));
-    border-color: color-mix(in srgb, var(--green) 35%, transparent);
+    background: color-mix(in oklab, var(--green) 8%, var(--paper));
+    border-color: currentColor;
 }
 
 /* The control behind a request in flight dims: htmx marks its own, and a
@@ -666,114 +809,120 @@ form[aria-busy] .btn {
     }
 }
 
-/* ---------- Narrow windows ---------- */
-/* The tabs drop below the title and the nav, on a row of their own. */
-@media (max-width: 860px) {
-    .topbar {
-        gap: 12px;
+/* ---------- Narrower windows ---------- */
+@media (max-width: 1080px) {
+    .show {
+        grid-template-columns: 280px minmax(0, 1fr);
+        column-gap: 36px;
     }
 
-    .topbar .left {
-        display: contents;
+    .season-header {
+        grid-template-columns: minmax(0, 1fr);
     }
 
-    .tabs {
-        order: 1;
-        width: 100%;
-    }
-
-    .tab-btn {
-        flex: 1;
-        justify-content: center;
+    .season-header .progress {
+        grid-template-columns: 120px auto;
+        justify-content: start;
     }
 }
 
-/* ---------- Phones ---------- */
-@media (max-width: 640px) {
+/* The tabs drop below the title and the nav, on a row of their own, and the
+   show page becomes one column. */
+@media (max-width: 940px) {
+    :root {
+        --gutter: 20px;
+    }
+
     .topbar {
-        padding: 12px 16px;
+        flex-wrap: wrap;
+        gap: 12px 16px;
+        padding-top: 12px;
+    }
+
+    .tabs:has(.count) {
+        order: 1;
+        width: calc(100% + 2 * var(--gutter));
+        margin: 0 calc(-1 * var(--gutter));
+    }
+
+    .tabs:has(.count) .tab-btn {
+        flex: auto;
+        padding-inline: 6px;
+        text-align: center;
+    }
+
+    main {
+        padding-top: 28px;
+    }
+
+    .show {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .show-header {
+        position: static;
+        max-height: none;
+        overflow: visible;
+    }
+
+    .backdrop {
+        margin: -28px calc(-1 * var(--gutter)) 0;
+        max-height: 300px;
+        width: calc(100% + 2 * var(--gutter));
+    }
+}
+
+@media (max-width: 480px) {
+    :root {
+        --gutter: 16px;
+    }
+
+    .topbar {
+        column-gap: 10px;
+    }
+
+    .site-title {
+        font-size: 26px;
     }
 
     .topbar nav {
         gap: 8px;
     }
 
+    .topbar .btn {
+        padding-inline: 10px;
+        font-size: 14px;
+    }
+
     .tab-btn {
-        flex-direction: column;
-        gap: 3px;
-        padding: 6px 2px;
+        padding-inline: 12px;
+        font-stretch: 80%;
+        font-size: 15px;
     }
 
-    main {
-        padding: 16px 16px 48px;
+    .listing {
+        gap: 28px;
     }
 
-    .grid {
-        grid-template-columns: repeat(2, 1fr);
-        gap: 12px;
-    }
-
-    .form-page {
-        margin: 0 auto;
-        padding: 20px;
-    }
-
-    /* Poster beside the title, everything else at full width below. */
-    .show-header {
-        display: grid;
-        grid-template-columns: 96px 1fr;
-        gap: 0 16px;
-        padding: 16px;
-        background-image:
-            linear-gradient(
-                color-mix(in srgb, var(--bg-card) 75%, transparent),
-                var(--bg-card) 200px
-            ),
-            var(--backdrop, none);
-        background-size:
-            auto,
-            auto 220px;
-        background-position: top;
-        background-repeat: no-repeat;
-    }
-
-    .show-header .details {
-        display: contents;
-    }
-
-    .show-header .poster {
-        width: 96px;
-        min-width: 0;
-        grid-row: 1 / 3;
-        margin-bottom: 16px;
-    }
-
-    .show-header .status-badge {
-        align-self: end;
-        justify-self: start;
-    }
-
-    .show-header .overview,
-    .show-header .actions,
-    .show-header .msg {
-        grid-column: 1 / -1;
+    .entry {
+        grid-template-columns: 104px minmax(0, 1fr);
     }
 
     .season-header {
-        padding-right: 185px;
+        padding-right: 160px;
     }
 
-    .season-actions {
-        right: 12px;
+    .season-header .progress {
+        grid-template-columns: 60px auto;
     }
 
     .episode-row {
-        gap: 10px;
-        padding: 12px 16px;
+        grid-template-columns: 20px 36px minmax(0, 1fr);
+        row-gap: 0;
     }
 
-    .episode-row .ep-num {
-        width: 28px;
+    .episode-row .ep-date {
+        grid-column: 3;
     }
 }
 
@@ -782,19 +931,11 @@ form[aria-busy] .btn {
     .btn {
         min-height: 44px;
     }
-
-    .season-actions {
-        top: 9px;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
     * {
         transition: none !important;
         animation: none !important;
-    }
-
-    .show-card:hover {
-        transform: none;
     }
 }

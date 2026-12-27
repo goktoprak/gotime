@@ -1,14 +1,7 @@
-{{define "topbar-nav" -}}
-<a href="/" class="btn">← Back</a>
-<a href="/settings" class="btn">Settings</a>
-{{- end}} {{define "content" -}}
+{{define "title"}}Add a Show - GoTime{{end}} {{define "content" -}}
 <form class="form-page" method="post" action="/add">
-    <h2>Add a Show</h2>
-    <p class="hint">
-        Enter a TMDB TV show ID. You can find it in the URL of a show's page on
-        themoviedb.org, e.g.
-        themoviedb.org/tv/<strong>1399</strong>-game-of-thrones.
-    </p>
+    <h1>Add a Show</h1>
+    {{ if not .Notice.Empty }}{{ template "notice" (notice .Notice) }}{{ end }}
     <label for="tmdbId">TMDB ID</label>
     <input
         id="tmdbId"
@@ -16,11 +9,16 @@
         type="number"
         placeholder="e.g. 1399"
         value="{{ .TMDBID }}"
+        aria-describedby="tmdbIdHint"
         autofocus
     />
+    <p class="hint" id="tmdbIdHint">
+        Enter a TMDB TV show ID. You can find it in the URL of a show's page on
+        themoviedb.org, e.g.
+        themoviedb.org/tv/<strong>1399</strong>-game-of-thrones.
+    </p>
     <div class="actions">
         <button class="btn btn-primary" type="submit">Add Show</button>
     </div>
-    {{ if not .Notice.Empty }}{{ template "notice" (notice .Notice) }}{{ end }}
 </form>
 {{- end}}

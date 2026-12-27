@@ -110,7 +110,7 @@ Open the app, go to **Settings**, and paste in a free TMDB API key
 (https://www.themoviedb.org/settings/api). It's stored in the `settings`
 table in the database.
 
-Then use **+ Add Show** and enter a TMDB TV show ID — the number in a show's
+Then use **Add Show** and enter a TMDB TV show ID — the number in a show's
 URL on themoviedb.org, e.g. `1399` for
 `themoviedb.org/tv/1399-game-of-thrones`. That pulls in the show, all
 seasons, and all episodes.
@@ -210,6 +210,7 @@ gotime/
 │   └── *.html         -- one file per page
 └── static/
     ├── style.css      -- hand-written, no framework
+    ├── archivo*.woff2 -- the typeface, with its licence beside it
     └── htmx.min.js    -- vendored, not fetched from a CDN
 ```
 
@@ -229,7 +230,7 @@ have to cross a wire, so they're just Go structs.
 **htmx does exactly one job.** Ticking episodes off is the one interaction
 where a full page reload would be intolerable, so the three mark-watched
 actions answer with the fragments they changed — every season they touched,
-each one's progress line and episode list, plus the show's category badge —
+each one's progress line and episode list, plus the show's category tab —
 marked `hx-swap-oob`. A single tick leaves the episode list out: the browser
 already shows that box correctly, and replacing it would lose a quick second
 click and the keyboard focus. Everything else (refresh, delete, add,
@@ -238,11 +239,21 @@ buttons don't ask first, and fall back to a redirect and a full re-render, which
 lands on the same state. The checkbox for a single episode needs JavaScript:
 without it, ticking saves nothing.
 
-**Seasons are `<details>` elements.** Opening and closing a season is the
-browser's job, which is why an htmx swap of a season's contents doesn't
-disturb which panels are open. The "Mark season watched" button sits _over_
-the header rather than inside it, so clicking it can't also collapse the
-season.
+**The page takes its colour from its shelf.** Each category has one colour, and
+the stylesheet reads it off the open tab with `:has()`. The next unwatched
+episode is found the same way, as the first box that isn't ticked. That is why
+a tick moves the highlight on, and finishing a show recolours the page, without
+a script. Light or dark follows the system's setting.
+
+**The stylesheet's address carries a number.** Browsers keep static files for an
+hour, so raise the `?v=` in `layout.html` when a release changes the markup and
+`style.css` together.
+
+**Seasons are `<details>` elements.** The one with the next unwatched episode
+starts open. After that, opening and closing a season is the browser's job,
+which is why an htmx swap of a season's contents doesn't disturb which panels
+are open. The "Mark season watched" button sits _over_ the header rather than
+inside it, so clicking it can't also collapse the season.
 
 **The client never decides a category.** Same as the original: the rules
 exclude specials and depend on the raw TMDB production status, so they live

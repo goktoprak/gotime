@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Category is which shelf a Show currently sits on. Always derived from
@@ -11,7 +12,7 @@ import (
 // user, and only ever computed on the server.
 //
 // The values are the strings stored in the `category` column, and they
-// double as the CSS modifier on `.status-badge` and the ?tab= query value.
+// double as the CSS modifier on `.tab-btn` and the ?tab= query value.
 type Category string
 
 const (
@@ -102,6 +103,30 @@ type SeasonDetail struct {
 type ShowDetail struct {
 	Show
 	Seasons []SeasonDetail
+}
+
+// NextSeasonID is the season holding the next unwatched episode, or 0 when
+// there is none. Specials are passed over, as they are for the category.
+func (d ShowDetail) NextSeasonID() int64 {
+	for _, season := range d.Seasons {
+		if season.SeasonNumber != 0 && season.WatchedCount() < season.TotalCount() {
+			return season.ID
+		}
+	}
+	return 0
+}
+
+// Progress is how far along a show is, as its dashboard entry reads it.
+// Specials are left out, as they are for the category.
+type Progress struct {
+	Watched, Total int
+	// Next is the first unwatched episode, and nil when there is none.
+	Next *NextEpisode
+}
+
+type NextEpisode struct {
+	Episode
+	SeasonNumber int64
 }
 
 // WatchUpdate is what a watch mutation reports back: the Show, whose
@@ -290,6 +315,16 @@ func maskAPIKey(key string) string {
 		return strings.Repeat("*", len(runes))
 	}
 	return strings.Repeat("*", len(runes)-4) + string(runes[len(runes)-4:])
+}
+
+// formatDate writes a TMDB date the way people do: "2013-04-28" becomes
+// "28 Apr 2013". Anything else is shown as it came.
+func formatDate(date string) string {
+	t, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return date
+	}
+	return t.Format("2 Jan 2006")
 }
 
 // posterURL and backdropURL build TMDB image URLs from the bare path

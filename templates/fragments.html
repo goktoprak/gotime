@@ -1,21 +1,21 @@
 {{/* The pieces htmx swaps in on their own. Each is rendered inline by a page on
 first load, and again on its own after a mutation - the OOB flag is the only
 difference, and it is what tells htmx to place the element by its id rather than
-into the request's target. */}} {{define "category-badge" -}}
-<div
-    class="status-badge {{ .Category }}"
+into the request's target. */}} {{/* The show page's tab. The stylesheet takes
+the page's colour from it. */}} {{define "category-badge" -}}
+<a
+    class="tab-btn active back {{ .Category }}"
     id="category-badge"
+    href="/?tab={{ .Category }}"
     {{
     if
     .OOB
-    }}
-    hx-swap-oob="true"
+    }}hx-swap-oob="true"
     {{
     end
     }}
+    >{{ .Category.Label }}</a
 >
-    {{ .Category.Label }}
-</div>
 {{- end}} {{define "season-progress" -}}
 <div
     class="progress{{ if and .TotalCount (eq .WatchedCount .TotalCount) }} done{{ end }}"
@@ -23,18 +23,17 @@ into the request's target. */}} {{define "category-badge" -}}
     {{
     if
     .OOB
-    }}
-    hx-swap-oob="true"
+    }}hx-swap-oob="true"
     {{
     end
     }}
 >
-    {{ .WatchedCount }} / {{ .TotalCount }} watched
     <progress
         value="{{ .WatchedCount }}"
         max="{{ .TotalCount }}"
         aria-hidden="true"
     ></progress>
+    {{ .WatchedCount }} / {{ .TotalCount }} watched
 </div>
 {{- end}} {{define "episode-list" -}}
 <div
@@ -43,8 +42,7 @@ into the request's target. */}} {{define "category-badge" -}}
     {{
     if
     .OOB
-    }}
-    hx-swap-oob="true"
+    }}hx-swap-oob="true"
     {{
     end
     }}
@@ -66,23 +64,12 @@ into the request's target. */}} {{define "category-badge" -}}
         hx-swap="none"
         aria-label="Watched E{{ .EpisodeNumber }} {{ .DisplayName }}"
     />
-    <span class="ep-num">E{{ .EpisodeNumber }}</span>
+    <span class="code">E{{ .EpisodeNumber }}</span>
     <span class="ep-name">{{ .DisplayName }}</span>
-    <span class="ep-date">{{ .AirDate }}</span>
+    <span class="ep-date">{{ date .AirDate }}</span>
 </label>
 {{- end}} {{define "notice" -}}
-<div
-    class="{{ .Class }}"
-    id="notice"
-    {{
-    if
-    .OOB
-    }}
-    hx-swap-oob="true"
-    {{
-    end
-    }}
->
+<div class="{{ .Class }}" id="notice" {{ if .OOB }}hx-swap-oob="true" {{ end }}>
     {{- .Text -}}
 </div>
 {{- end}}

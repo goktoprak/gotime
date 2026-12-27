@@ -1,39 +1,28 @@
-{{define "topbar-nav" -}}
-<a href="/" class="btn">← Back</a>
-<a href="/settings" class="btn">Settings</a>
-{{- end}} {{define "content" -}} {{ with .Detail }}
-<div
-    class="show-header"
-    {{
-    with
-    backdropURL
-    .BackdropPath
-    }}
-    style="--backdrop:url('{{ . }}')"
-    {{
-    end
-    }}
->
-    <div
-        class="poster"
-        {{
-        with
-        posterURL
-        .PosterPath
-        }}
-        style="background-image:url('{{ . }}')"
-        {{
-        end
-        }}
-    ></div>
-    <div class="details">
-        {{ template "category-badge" (badge .Show) }}
-        <h2>{{ .Name }}</h2>
-        <div class="overview">{{ .Overview }}</div>
+{{define "title"}}{{ .Detail.Name }} - GoTime{{end}}
+
+{{define "topbar-tabs"}}{{ template "category-badge" (badge .Detail.Show) }}{{end}}
+
+{{define "content" -}}
+{{ with .Detail }}
+<div class="show">
+    <section class="show-header">
+        {{- with backdropURL .BackdropPath }}
+        <div class="backdrop" style="background-image:url('{{ . }}')"></div>
+        {{- end }}
+        <div class="masthead">
+            {{- with posterURL .PosterPath }}
+            <div class="poster" style="background-image:url('{{ . }}')"></div>
+            {{- end }}
+            <div>
+                <h1>{{ .Name }}</h1>
+                <p class="sub">{{ .TMDBStatus }}</p>
+            </div>
+        </div>
+        {{ template "notice" (notice $.Notice) }}
+        {{- with .Overview }}
+        <p class="overview">{{ . }}</p>
+        {{- end }}
         <div class="actions">
-            <form method="post" action="/shows/{{ .ID }}/refresh">
-                <button class="btn" type="submit">Refresh Metadata</button>
-            </form>
             <form
                 method="post"
                 action="/shows/{{ .ID }}/mark-watched"
@@ -42,6 +31,9 @@
                 hx-confirm="Mark every aired episode of this show watched?"
             >
                 <button class="btn" type="submit">Mark All Watched</button>
+            </form>
+            <form method="post" action="/shows/{{ .ID }}/refresh">
+                <button class="btn" type="submit">Refresh Metadata</button>
             </form>
             <form
                 method="post"
@@ -52,45 +44,42 @@
                     );
                 "
             >
-                <button class="btn btn-danger" type="submit">
-                    Delete Show
-                </button>
+                <button class="btn btn-danger" type="submit">Delete Show</button>
             </form>
         </div>
-        {{ template "notice" (notice $.Notice) }}
-    </div>
-</div>
+    </section>
 
-<div id="seasons">
-    {{- range .Seasons }}
-    <div class="season">
-        <details>
-            <summary class="season-header">
-                <div class="name">{{ .DisplayName }}</div>
-                {{ template "season-progress" (seasonView .) }}
-            </summary>
-            {{ template "episode-list" (seasonView .) }}
-        </details>
-        <form
-            class="season-actions"
-            method="post"
-            action="/seasons/{{ .ID }}/mark-watched"
-            hx-post="/seasons/{{ .ID }}/mark-watched"
-            hx-swap="none"
-            hx-confirm="Mark every aired episode of this season watched?"
-        >
-            <button class="btn btn-quiet" type="submit">
-                Mark season watched
-            </button>
-        </form>
+    <div id="seasons">
+        {{- $next := .NextSeasonID }}
+        {{- range .Seasons }}
+        <div class="season{{ if not .SeasonNumber }} specials{{ end }}">
+            <details{{ if eq .ID $next }} open{{ end }}>
+                <summary class="season-header">
+                    <h2>{{ .DisplayName }}</h2>
+                    {{ template "season-progress" (seasonView .) }}
+                </summary>
+                {{ template "episode-list" (seasonView .) }}
+            </details>
+            <form
+                class="season-actions"
+                method="post"
+                action="/seasons/{{ .ID }}/mark-watched"
+                hx-post="/seasons/{{ .ID }}/mark-watched"
+                hx-swap="none"
+                hx-confirm="Mark every aired episode of this season watched?"
+            >
+                <button class="btn btn-quiet" type="submit">Mark season watched</button>
+            </form>
+        </div>
+        {{- else }}
+        <div class="empty-state">
+            <p>No seasons yet. Try "Refresh Metadata" to pull them from TMDB.</p>
+        </div>
+        {{- end }}
     </div>
-    {{- else }}
-    <div class="empty-state">
-        No seasons yet. Try "Refresh Metadata" to pull them from TMDB.
-    </div>
-    {{- end }}
 </div>
-{{ end }} {{/* A box is ticked the moment it is clicked, and htmx says nothing
+{{ end }}
+{{/* A box is ticked the moment it is clicked, and htmx says nothing
 when the request behind it fails. */}}
 <script>
     let warning;

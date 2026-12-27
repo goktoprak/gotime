@@ -528,6 +528,54 @@ func TestMarkingAShowReportsEverySeason(t *testing.T) {
 
 // ---------- reading ----------
 
+func TestProgressCountsRegularEpisodesAndFindsTheNext(t *testing.T) {
+	s := testStore(t)
+	showID := seedShow(t, s, "Ended", Watchlist)
+	addSeason(t, s, showID, 0, 3) // specials: neither counted nor next
+	// Added out of order, so that row order cannot pass for season order.
+	second := addSeason(t, s, showID, 2, 2)
+	first := addSeason(t, s, showID, 1, 2)
+	specialsOnly := seedShow(t, s, "Ended", Watching)
+	addSeason(t, s, specialsOnly, 0, 1)
+
+	watch := func(id int64) {
+		t.Helper()
+		if _, err := s.SetEpisodeWatched(ctx(), id, true); err != nil {
+			t.Fatalf("watching: %v", err)
+		}
+	}
+	progress := func(category Category) map[int64]Progress {
+		t.Helper()
+		all, err := s.Progress(ctx(), category)
+		if err != nil {
+			t.Fatalf("reading progress: %v", err)
+		}
+		return all
+	}
+
+	// One watched out of turn: the next is the gap before it.
+	watch(episodeIDs(t, s, first)[1])
+	all := progress(Watching)
+	p := all[showID]
+	if p.Watched != 1 || p.Total != 4 {
+		t.Errorf("progress = %d / %d, want 1 / 4", p.Watched, p.Total)
+	}
+	if want := episodeIDs(t, s, first)[0]; p.Next == nil || p.Next.ID != want || p.Next.SeasonNumber != 1 {
+		t.Errorf("next = %+v, want episode %d of season 1", p.Next, want)
+	}
+	if _, ok := all[specialsOnly]; ok {
+		t.Error("a show with only specials has progress")
+	}
+
+	watch(episodeIDs(t, s, first)[0])
+	for _, id := range episodeIDs(t, s, second) {
+		watch(id)
+	}
+	if p := progress(Finished)[showID]; p.Watched != 4 || p.Next != nil {
+		t.Errorf("a finished show has progress %d and next %+v, want 4 and none", p.Watched, p.Next)
+	}
+}
+
 func TestDetailGroupsEveryEpisodeUnderItsOwnSeason(t *testing.T) {
 	s := testStore(t)
 	showID := seedShow(t, s, "Ended", Watchlist)
